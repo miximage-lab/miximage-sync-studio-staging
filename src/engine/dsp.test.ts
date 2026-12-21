@@ -119,16 +119,27 @@ test('sampleDspAtTime supports spectrum, recorder, and timeline animation modes'
   const dsp = analyzeAudioSamples(samples, 22050, 30, 64);
   assert.equal(dsp.ampEnv.length, dsp.totalFrames);
 
-  const specOut = new Float32Array(64);
-  const recEarly = sampleDspAtTime(dsp, 0.5, specOut, 'recorder');
-  assert.ok(recEarly.progress > 0 && recEarly.progress < 0.2);
-  // Early in the track (< 3s window), left edge before t=0 is zero while right edge has live signal
-  assert.equal(specOut[0], 0);
-  assert.ok(specOut[63] >= 0);
+  // Recorder-style must already show full live waveform at t=0 (not flat zeros) and scroll smoothly
+  const specAt0 = new Float32Array(64);
+  const recAt0 = sampleDspAtTime(dsp, 0.0, specAt0, 'recorder');
+  assert.equal(recAt0.progress, 0);
+  assert.ok(specAt0.some((v) => v > 0.15), 'Recorder-style at t=0 must have active live signal');
 
+  const specLater = new Float32Array(64);
+  sampleDspAtTime(dsp, 0.8, specLater, 'recorder');
+  assert.ok(
+    specAt0.some((v, idx) => Math.abs(v - specLater[idx]) > 0.01),
+    'Recorder-style waveform must scroll over time'
+  );
+
+  // Timeline supports both full-song and trimmed clip progress (0..1 within [clipStartSec, clipStartSec + clipDurationSec])
+  const specOut = new Float32Array(64);
   const tlMid = sampleDspAtTime(dsp, 3.0, specOut, 'timeline');
   assert.ok(Math.abs(tlMid.progress - 0.5) < 0.05);
   assert.ok(specOut.some((v) => v > 0.1));
+
+  const tlTrimmed = sampleDspAtTime(dsp, 3.0, specOut, 'timeline', 2.0, 2.0);
+  assert.ok(Math.abs(tlTrimmed.progress - 0.5) < 0.05, 'Trimmed timeline progress should be 50% at 3s of [2s..4s]');
 });
 
 test('buildSymmetricSmoothProfile guarantees exact left-right symmetry and smoothness', () => {

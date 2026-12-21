@@ -542,7 +542,9 @@ function StudioWorkspace() {
         dsp,
         audioTime,
         specCol,
-        animMode
+        animMode,
+        startTimeRef.current,
+        playStateRef.current.durationSec
       );
 
       renderStudioFrame(
@@ -1062,7 +1064,10 @@ function StudioWorkspace() {
 
   const handleResetWaveformLayout = useCallback(() => {
     hasCustomPosRef.current = false;
-    setWaveformLayout(getDefaultWaveformLayout(style));
+    setWaveformLayout((prev) => ({
+      ...getDefaultWaveformLayout(style),
+      animationMode: prev.animationMode ?? 'spectrum',
+    }));
   }, [style]);
 
   const handleOpenRenderModal = useCallback(() => {

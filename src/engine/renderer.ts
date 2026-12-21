@@ -1,4 +1,4 @@
-import { computeFitGeometry } from './dsp';
+import { computeFitGeometry, RECORDER_WINDOW_SEC } from './dsp';
 import {
   COLOR_THEMES,
   ColorThemeKey,
@@ -656,7 +656,12 @@ export function renderStudioFrame(
         const x = xStart + u * spanW;
         const val = sampleModeSpec(u, false);
         const col = sampleColor3(c1, cMid, c2, u);
-        const twist = Math.sin(u * Math.PI * 3.0 + strandPhase);
+        // Lock carrier phase to scrolling audio timestamp in Recorder mode so wave glides seamlessly
+        const phaseCoord =
+          animMode === 'recorder'
+            ? ((timeSec + u * RECORDER_WINDOW_SEC) / RECORDER_WINDOW_SEC) * Math.PI * 3.0
+            : u * Math.PI * 3.0;
+        const twist = Math.sin(phaseCoord + strandPhase);
         const y = twist * Math.pow(val, 1.05) * maxAmp * taperEnvelope(u);
         const dotR = Math.max(1.3, (1.9 + val * 1.5) * scaleFactor);
         oCtx.fillStyle = rgbStr(col, 0.65 + 0.32 * (1 - Math.abs(sFrac - 0.5)));
@@ -676,16 +681,17 @@ export function renderStudioFrame(
         edgeFloor: 0.08,
       });
 
-      const windowSec = 3.0;
-      const carrierHz = 7.5; // ~22.5 clean smooth oscillations across the 3-second tape window
+      const windowSec = RECORDER_WINDOW_SEC;
+      const carrierHz = 8.2; // ~21 clean smooth oscillations across the 2.6-second tape window
       const wavePts: Array<[number, number]> = [];
       for (let i = 0; i < pts; i++) {
         const u = i / (pts - 1);
         const x = xStart + u * spanW;
-        // Lock sine wave crests to exact audio timestamp t(u) in Recorder mode so wave glides seamlessly right-to-left
+        // Lock sine wave crests to exact audio timestamp t(u) = timeSec + u * windowSec
+        // so wave glides smoothly right-to-left with zero stationary shimmer
         const phaseRad =
           animMode === 'recorder'
-            ? (timeSec - (1 - u) * windowSec) * Math.PI * 2 * carrierHz
+            ? (timeSec + u * windowSec) * Math.PI * 2 * carrierHz
             : u * Math.PI * 2 * (windowSec * carrierHz);
         const env = Math.max(0.03, profile[i]);
         const y = Math.sin(phaseRad) * env * maxAmp;
@@ -1049,12 +1055,13 @@ export function renderStudioFrame(
     oCtx.lineCap = 'round';
     oCtx.lineJoin = 'round';
 
-    for (const lyr of layers) {
+    for (let lIdx = 0; lIdx < layers.length; lIdx++) {
+      const lyr = layers[lIdx];
       const profile = buildModeProfile(pts, {
         bandStart: lyr.bandStart,
         bandSpan: lyr.bandSpan,
-        gamma: 1.0,
-        smoothPasses: 4,
+        gamma: isTimeMode ? 0.92 + lIdx * 0.14 : 1.0,
+        smoothPasses: isTimeMode ? 2 + lIdx * 2 : 4,
         edgeFloor: 0.0,
       });
 
@@ -1127,8 +1134,12 @@ export function renderStudioFrame(
       const u = i / (pts - 1);
       const x = xStart + u * spanW;
       const val = sampleModeSpec(u, true);
-      // Stationary alternating harmonic carrier (NO framePhase!) so peaks only move when the music hits
-      const carrier = Math.sin(i * 1.55) * 0.75 + Math.cos(i * 0.78) * 0.25;
+      // Lock carrier to scrolling audio time in Recorder mode so wave flows smoothly right-to-left
+      const carrierArg =
+        animMode === 'recorder'
+          ? (timeSec + u * RECORDER_WINDOW_SEC) * 34.0
+          : i * 1.55;
+      const carrier = Math.sin(carrierArg) * 0.75 + Math.cos(carrierArg * 0.5) * 0.25;
       const y = carrier * Math.pow(val, 1.08) * maxAmp * taperEnvelope(u);
       waveCoords.push([x, y, u]);
 
@@ -1247,9 +1258,12 @@ export function renderStudioFrame(
       for (let i = 0; i < pts; i++) {
         const u = i / (pts - 1);
         const x = xStart + u * spanW;
-        // Even-symmetric distance from center: cos(dist * PI * cycles) is strictly identical on left & right!
-        const dist = Math.abs(u - 0.5) * 2;
-        const carrier = Math.cos(dist * Math.PI * r.cycles);
+        // In Recorder mode lock ribbon phase to audio time so braids glide smoothly right-to-left;
+        // in Spectrum/Timeline keep exact left-right symmetry
+        const carrier =
+          animMode === 'recorder'
+            ? Math.cos(((timeSec + u * RECORDER_WINDOW_SEC) / RECORDER_WINDOW_SEC) * Math.PI * 2 * r.cycles)
+            : Math.cos(Math.abs(u - 0.5) * 2 * Math.PI * r.cycles);
         const y = carrier * profile[i] * maxAmp * r.mult;
         posCurve.push([x, y]);
         negCurve.push([x, -y]);
@@ -1713,20 +1727,29 @@ export function renderStudioFrame(
   }
 
   if (animMode === 'timeline') {
-    // Dim unplayed right portion smoothly and draw a luminous playhead marker at playbackProgress
+    // Gently dim unplayed right portion (keeping full song shape clearly visible even at 00:00)
+    // and draw a clean luminous playhead marker at playbackProgress
     const clampedProg = Math.min(1, Math.max(0, playbackProgress));
     const playheadX = xStart + clampedProg * spanW;
     const maskPadY = Math.max(wfH * 0.45, h * 0.5);
-    oCtx.save();
-    oCtx.globalCompositeOperation = 'destination-out';
-    oCtx.fillStyle = 'rgba(0, 0, 0, 0.68)';
-    oCtx.fillRect(playheadX, -maskPadY, xEnd - playheadX + w * 0.2, maskPadY * 2);
-    oCtx.restore();
+    if (clampedProg < 0.998) {
+      oCtx.save();
+      oCtx.globalCompositeOperation = 'destination-out';
+      oCtx.fillStyle = 'rgba(0, 0, 0, 0.46)';
+      oCtx.fillRect(playheadX, -maskPadY, xEnd - playheadX + w * 0.2, maskPadY * 2);
+      oCtx.restore();
+    }
 
-    const headH = Math.max(24 * scaleFactor, wfH * 0.16);
+    const headH = Math.max(22 * scaleFactor, Math.min(wfH * 0.17, h * 0.22));
     oCtx.save();
-    oCtx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-    oCtx.lineWidth = Math.max(1.8, 2.6 * scaleFactor);
+    const headGrad = oCtx.createLinearGradient(playheadX, -headH, playheadX, headH);
+    headGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    headGrad.addColorStop(0.2, 'rgba(255, 255, 255, 0.92)');
+    headGrad.addColorStop(0.5, '#FFFFFF');
+    headGrad.addColorStop(0.8, 'rgba(255, 255, 255, 0.92)');
+    headGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    oCtx.strokeStyle = headGrad;
+    oCtx.lineWidth = Math.max(2.0, 2.8 * scaleFactor);
     oCtx.lineCap = 'round';
     oCtx.beginPath();
     oCtx.moveTo(playheadX, -headH);
@@ -1734,7 +1757,7 @@ export function renderStudioFrame(
     oCtx.stroke();
     oCtx.fillStyle = '#FFFFFF';
     oCtx.beginPath();
-    oCtx.arc(playheadX, 0, Math.max(3.2, 4.6 * scaleFactor), 0, Math.PI * 2);
+    oCtx.arc(playheadX, 0, Math.max(3.0, 4.4 * scaleFactor), 0, Math.PI * 2);
     oCtx.fill();
     oCtx.restore();
   }

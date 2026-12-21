@@ -369,16 +369,23 @@ export function analyzeAudioSamples(
     }
   }
 
-  // Normalize full-band RMS amplitude envelope for Recorder-style & Timeline animation modes
+  // Normalize full-band RMS amplitude envelope with adaptive floor/ceiling expansion
+  // so mastered loud tracks still have crisp, expressive peaks & valleys in Timeline and Recorder-style modes
+  const sortedAmp = Float32Array.from(ampRaw).sort();
+  const p10 = sortedAmp[Math.floor(sortedAmp.length * 0.1)] ?? 0;
+  const p98 = sortedAmp[Math.min(sortedAmp.length - 1, Math.floor(sortedAmp.length * 0.98))] ?? maxAmpRaw;
+  const dynFloor = p10 * 0.65;
+  const dynSpan = Math.max(maxAmpRaw * 0.15, p98 - dynFloor, 1e-8);
+
   const ampFpsScale = 30.0 / Math.max(15, fps);
-  const ampAttack = 1.0 - Math.pow(1.0 - 0.78, ampFpsScale);
-  const ampRelease = 1.0 - Math.pow(1.0 - 0.26, ampFpsScale);
+  const ampAttack = 1.0 - Math.pow(1.0 - 0.86, ampFpsScale);
+  const ampRelease = 1.0 - Math.pow(1.0 - 0.34, ampFpsScale);
   const ampEnvRaw = new Float32Array(totalFrames);
   let ampPrev = 0;
   for (let f = 0; f < totalFrames; f++) {
-    const norm = Math.min(1.0, Math.max(0.0, ampRaw[f] / maxAmpRaw));
-    // Gentle musical compression so quiet vocals stay expressive while drops hit strong peaks
-    const shaped = Math.pow(norm, 0.72);
+    const linear = Math.min(1.0, Math.max(0.0, (ampRaw[f] - dynFloor) / dynSpan));
+    // Gentle S-curve + dynamic expansion gives clear rhythm contrast without clipping quiet parts to zero
+    const shaped = Math.pow(linear, 1.28);
     if (f === 0) {
       ampPrev = shaped;
     } else if (shaped > ampPrev) {
@@ -388,7 +395,7 @@ export function analyzeAudioSamples(
     }
     ampEnvRaw[f] = ampPrev;
   }
-  const ampEnv = gaussianFilter1dRow(ampEnvRaw, 0.75 / ampFpsScale);
+  const ampEnv = gaussianFilter1dRow(ampEnvRaw, 0.55 / ampFpsScale);
 
   return {
     bassEnv,
@@ -414,18 +421,22 @@ function sampleFloatArrayLinear(arr: Float32Array, exactIndex: number): number {
   return (arr[i0] ?? 0) * (1 - smoothFrac) + (arr[i1] ?? 0) * smoothFrac;
 }
 
+export const RECORDER_WINDOW_SEC = 2.6;
+
 /**
  * Samples interpolated DSP values (bassEnv, bassOnsetFlux, and 64-band spec/envelope) at exact time `timeSec`.
  * Supports 3 animation modes:
  * - 'spectrum': 64-band Mel frequency spectrum at `timeSec`
- * - 'recorder': Live scrolling 3.0-second audio loudness envelope flowing right-to-left
- * - 'timeline': Full-song waveform envelope overview with normalized playback progress (0..1)
+ * - 'recorder': Live scrolling 2.6-second audio envelope flowing smoothly right-to-left (already full at t=0!)
+ * - 'timeline': Full-clip waveform envelope overview across [clipStartSec .. clipStartSec + clipDurationSec] with 0..1 progress
  */
 export function sampleDspAtTime(
   dsp: DspAnalysisResult,
   timeSec: number,
   specOut: Float32Array,
-  animationMode: WaveformAnimationMode = 'spectrum'
+  animationMode: WaveformAnimationMode = 'spectrum',
+  clipStartSec = 0,
+  clipDurationSec?: number
 ): { bassVal: number; onsetFlux: number; exactFrame: number; progress: number } {
   const exactFrame = Math.min(
     dsp.totalFrames - 1,
@@ -443,26 +454,53 @@ export function sampleDspAtTime(
     (dsp.bassOnsetFlux[f0] ?? 0) * (1 - smoothFrac) +
     (dsp.bassOnsetFlux[f1] ?? 0) * smoothFrac;
 
-  const progress = Math.min(1, Math.max(0, timeSec / Math.max(0.001, dsp.durationSec)));
+  const safeClipStart = Math.max(0, Math.min(dsp.durationSec, clipStartSec));
+  const safeClipDur =
+    clipDurationSec && clipDurationSec > 0
+      ? Math.min(clipDurationSec, Math.max(0.001, dsp.durationSec - safeClipStart))
+      : Math.max(0.001, dsp.durationSec - safeClipStart);
+  const progress = Math.min(1, Math.max(0, (timeSec - safeClipStart) / safeClipDur));
   const bands = specOut.length;
 
   if (animationMode === 'recorder') {
-    // Rolling 3.0-second live recording window: left = past (t - 3s), right = live now (t)
-    const windowFrames = Math.max(12, dsp.fps * 3.0);
+    // Rolling 2.6-second live tape window flowing right-to-left:
+    // Left (u=0) = current live moment `timeSec`, Right (u=1) = upcoming `timeSec + 2.6s`
+    // So the waveform is immediately vivid and full at 00:00 and glides right-to-left seamlessly during playback!
+    const windowFrames = Math.max(12, dsp.fps * RECORDER_WINDOW_SEC);
     const ampArr = dsp.ampEnv;
+    const maxIdx = Math.max(0, ampArr.length - 1);
     for (let i = 0; i < bands; i++) {
-      const u = bands <= 1 ? 1 : i / (bands - 1);
-      const sampleFrame = exactFrame - (1 - u) * windowFrames;
-      specOut[i] = sampleFrame < 0 ? 0 : sampleFloatArrayLinear(ampArr, sampleFrame);
+      const u = bands <= 1 ? 0 : i / (bands - 1);
+      const sampleFrame = exactFrame + u * windowFrames;
+      if (sampleFrame > maxIdx) {
+        // Gentle fade out at the very tail of the song
+        const over = (sampleFrame - maxIdx) / Math.max(1, windowFrames * 0.15);
+        specOut[i] = over >= 1 ? 0 : sampleFloatArrayLinear(ampArr, maxIdx) * (1 - over);
+      } else {
+        specOut[i] = sampleFloatArrayLinear(ampArr, sampleFrame);
+      }
     }
   } else if (animationMode === 'timeline') {
-    // Full-track overview envelope across 0..1 with local peak-weighted averaging per bucket
+    // Full-clip overview envelope across [safeClipStart .. safeClipStart + safeClipDur]
+    // Uses contrast-preserving local RMS/peak buckets so beat phrases & chorus drops stand out clearly
     const ampArr = dsp.ampEnv;
     const total = ampArr.length;
-    const bucketSize = Math.max(1, total / Math.max(1, bands));
+    const rangeStartFrame = Math.min(Math.max(0, total - 1), Math.floor(safeClipStart * dsp.fps));
+    const rangeEndFrame = Math.min(
+      total,
+      Math.max(rangeStartFrame + 1, Math.ceil((safeClipStart + safeClipDur) * dsp.fps))
+    );
+    const rangeLen = Math.max(1, rangeEndFrame - rangeStartFrame);
+    const bucketSize = Math.max(1, rangeLen / Math.max(1, bands));
+
+    let minBucket = 1;
+    let maxBucket = 0;
     for (let i = 0; i < bands; i++) {
-      const startIdx = Math.floor(i * bucketSize);
-      const endIdx = Math.min(total, Math.max(startIdx + 1, Math.ceil((i + 1) * bucketSize)));
+      const startIdx = rangeStartFrame + Math.floor(i * bucketSize);
+      const endIdx = Math.min(
+        rangeEndFrame,
+        Math.max(startIdx + 1, rangeStartFrame + Math.ceil((i + 1) * bucketSize))
+      );
       let sum = 0;
       let peak = 0;
       let cnt = 0;
@@ -473,7 +511,19 @@ export function sampleDspAtTime(
         cnt++;
       }
       const mean = cnt > 0 ? sum / cnt : 0;
-      specOut[i] = Math.min(1, mean * 0.55 + peak * 0.45);
+      const val = Math.min(1, mean * 0.5 + peak * 0.5);
+      specOut[i] = val;
+      if (val < minBucket) minBucket = val;
+      if (val > maxBucket) maxBucket = val;
+    }
+
+    // Preserve dynamic visual contour across the timeline (avoid flat wall on loud tracks)
+    const span = maxBucket - minBucket;
+    if (span > 0.04) {
+      for (let i = 0; i < bands; i++) {
+        const rel = (specOut[i] - minBucket) / span;
+        specOut[i] = Math.min(1, Math.max(0, 0.14 + Math.pow(rel, 1.15) * 0.86));
+      }
     }
   } else {
     const melBands = Math.min(bands, dsp.melSpec.length);

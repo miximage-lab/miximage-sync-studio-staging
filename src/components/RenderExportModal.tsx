@@ -715,7 +715,9 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
           dsp,
           audioSec,
           specCol,
-          animMode
+          animMode,
+          clampedStartTime,
+          durationSec
         );
         renderStudioFrame(
           renderCtx,

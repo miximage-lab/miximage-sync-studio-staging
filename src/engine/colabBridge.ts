@@ -801,8 +801,13 @@ def analyze_audio(audio_path, fps, duration_sec, n_bars=64):
     bass_env = np.interp(dst_t, src_t, bass_raw / (bass_raw.max() + 1e-8))
     bass_env = gaussian_filter1d(np.clip(bass_env, 0.0, 1.0) ** 1.35, sigma=max(0.8, fps / 35.0))
 
-    amp_env = np.interp(dst_t, np.linspace(0.0, 1.0, num=max(1, len(rms_raw))), rms_raw / (rms_raw.max() + 1e-8))
-    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0) ** 0.72, sigma=max(0.8, fps / 35.0))
+    p10 = float(np.percentile(rms_raw, 10)) if len(rms_raw) > 0 else 0.0
+    p98 = float(np.percentile(rms_raw, 98)) if len(rms_raw) > 0 else float(rms_raw.max() + 1e-8)
+    dyn_floor = p10 * 0.65
+    dyn_span = max(float(rms_raw.max()) * 0.15, p98 - dyn_floor, 1e-8)
+    amp_lin = np.clip((rms_raw - dyn_floor) / dyn_span, 0.0, 1.0)
+    amp_env = np.interp(dst_t, np.linspace(0.0, 1.0, num=max(1, len(amp_lin))), amp_lin)
+    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0) ** 1.28, sigma=max(0.55, fps / 50.0))
 
     mel_frames = np.zeros((n_bars, total_frames), dtype=np.float32)
     src_mt = np.linspace(0.0, 1.0, num=max(1, mel_norm.shape[1]))
@@ -985,9 +990,9 @@ def draw_waveform_roi(spec_col, plan, progress, time_sec):
         cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), plan["axis_col"], max(1, int(round(1.5 * sf))), cv2.LINE_AA)
         u_vec = np.linspace(0.0, 1.0, pts, dtype=np.float32)
         if plan["anim_mode"] == "recorder":
-            phase = (time_sec - (1.0 - u_vec) * 3.0) * (math.pi * 2.0 * 7.5)
+            phase = (time_sec + u_vec * 2.6) * (math.pi * 2.0 * 8.2)
         else:
-            phase = u_vec * (math.pi * 2.0 * 22.5)
+            phase = u_vec * (math.pi * 2.0 * (2.6 * 8.2))
         ys = np.round(ay + np.sin(phase) * np.maximum(0.03, prof) * max_hh).astype(np.int32)
         thick = max(2, int(round(3.4 * sf)))
         for i in range(pts - 1):
@@ -1014,8 +1019,8 @@ def draw_waveform_roi(spec_col, plan, progress, time_sec):
     if plan["anim_mode"] == "timeline":
         ph_x = max(0, min(plan["w"], int(round(plan["x_start"] + min(1.0, max(0.0, progress)) * plan["span_w"]))))
         if ph_x < plan["w"]:
-            roi[:, ph_x:] = (roi[:, ph_x:].astype(np.uint16) * 77 >> 8).astype(np.uint8)
-        head_h = max(20, int(round(plan["wf_h"] * 0.16)))
+            roi[:, ph_x:] = (roi[:, ph_x:].astype(np.uint16) * 138 >> 8).astype(np.uint8)
+        head_h = max(20, int(round(min(plan["wf_h"] * 0.17, plan["h"] * 0.22))))
         cv2.line(roi, (ph_x, max(0, ay - head_h)), (ph_x, min(plan["roi_h"] - 1, ay + head_h)), (255, 255, 255), max(2, int(round(2.6 * sf))), cv2.LINE_AA)
 
     return roi
@@ -1157,20 +1162,33 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
         wt.start()
 
         t_start = time.time()
-        window_frames = max(12.0, fps * 3.0)
+        window_frames = max(12.0, fps * 2.6)
         timeline_col = None
         if anim_mode == "timeline":
-            idx_bins = np.linspace(0, max(0, len(amp_env) - 1), 64)
-            timeline_col = np.interp(idx_bins, np.arange(len(amp_env)), amp_env).astype(np.float32)
+            n_amp = max(1, len(amp_env))
+            b_sz = max(1.0, n_amp / 64.0)
+            tl_vals = np.zeros(64, dtype=np.float32)
+            for bi in range(64):
+                s0 = int(bi * b_sz)
+                s1 = min(n_amp, max(s0 + 1, int(math.ceil((bi + 1) * b_sz))))
+                seg = amp_env[s0:s1]
+                tl_vals[bi] = float(seg.mean() * 0.5 + seg.max() * 0.5) if len(seg) > 0 else 0.0
+            tl_min, tl_max = float(tl_vals.min()), float(tl_vals.max())
+            if (tl_max - tl_min) > 0.04:
+                tl_vals = np.clip(0.14 + (((tl_vals - tl_min) / (tl_max - tl_min)) ** 1.15) * 0.86, 0.0, 1.0)
+            timeline_col = tl_vals.astype(np.float32)
 
         n_loop = len(loop_frames)
         amp_indices = np.arange(len(amp_env))
         u_rec = np.linspace(0.0, 1.0, 64)
+        max_amp_idx = max(0, len(amp_env) - 1)
 
         def get_spec_col(f_idx):
             if anim_mode == "recorder":
-                sf_arr = f_idx - (1.0 - u_rec) * window_frames
-                return np.where(sf_arr < 0, 0.0, np.interp(np.clip(sf_arr, 0, len(amp_env) - 1), amp_indices, amp_env)).astype(np.float32)
+                sf_arr = f_idx + u_rec * window_frames
+                base_vals = np.interp(np.clip(sf_arr, 0, max_amp_idx), amp_indices, amp_env)
+                over = np.clip((sf_arr - max_amp_idx) / max(1.0, window_frames * 0.15), 0.0, 1.0)
+                return np.where(sf_arr > max_amp_idx, base_vals * (1.0 - over), base_vals).astype(np.float32)
             if anim_mode == "timeline":
                 return timeline_col
             return mel_frames[:, f_idx]
