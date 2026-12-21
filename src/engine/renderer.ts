@@ -1726,45 +1726,61 @@ export function renderStudioFrame(
     }
   }
 
-  if (animMode === 'timeline') {
-    // Gently dim unplayed right portion (keeping full song shape clearly visible even at 00:00)
-    // and draw a clean luminous playhead marker at playbackProgress
-    const clampedProg = Math.min(1, Math.max(0, playbackProgress));
-    const playheadX = xStart + clampedProg * spanW;
-    const maskPadY = Math.max(wfH * 0.45, h * 0.5);
-    if (clampedProg < 0.998) {
-      oCtx.save();
-      oCtx.globalCompositeOperation = 'destination-out';
-      oCtx.fillStyle = 'rgba(0, 0, 0, 0.46)';
-      oCtx.fillRect(playheadX, -maskPadY, xEnd - playheadX + w * 0.2, maskPadY * 2);
-      oCtx.restore();
-    }
-
-    const headH = Math.max(22 * scaleFactor, Math.min(wfH * 0.17, h * 0.22));
-    oCtx.save();
-    const headGrad = oCtx.createLinearGradient(playheadX, -headH, playheadX, headH);
-    headGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    headGrad.addColorStop(0.2, 'rgba(255, 255, 255, 0.92)');
-    headGrad.addColorStop(0.5, '#FFFFFF');
-    headGrad.addColorStop(0.8, 'rgba(255, 255, 255, 0.92)');
-    headGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    oCtx.strokeStyle = headGrad;
-    oCtx.lineWidth = Math.max(2.0, 2.8 * scaleFactor);
-    oCtx.lineCap = 'round';
-    oCtx.beginPath();
-    oCtx.moveTo(playheadX, -headH);
-    oCtx.lineTo(playheadX, headH);
-    oCtx.stroke();
-    oCtx.fillStyle = '#FFFFFF';
-    oCtx.beginPath();
-    oCtx.arc(playheadX, 0, Math.max(3.0, 4.4 * scaleFactor), 0, Math.PI * 2);
-    oCtx.fill();
-    oCtx.restore();
-  }
-
   oCtx.restore();
 
   // 3. Fast 2-Stage Hardware Bilinear Pyramid Bloom (zero CSS ctx.filter blur overhead)
+  // In Timeline mode: render unplayed right side as a subtle frosted silhouette (no heavy bloom),
+  // then keep 100% vivid neon + luminous leading edge + full 2-stage bloom strictly on the played left side!
+  if (animMode === 'timeline') {
+    const clampedProg = Math.min(1, Math.max(0, playbackProgress));
+    const playheadCanvasX = Math.max(
+      0,
+      Math.min(w, anchorX + xStart + clampedProg * spanW)
+    );
+
+    // 3A-Timeline: Subtle unplayed right-hand silhouette (clearly distinct from blazing played left side)
+    const rightW = w - playheadCanvasX;
+    if (rightW > 1) {
+      targetCtx.save();
+      targetCtx.globalCompositeOperation = 'screen';
+      targetCtx.globalAlpha = 0.24 * wfLayout.opacity;
+      targetCtx.drawImage(
+        overlayCanvas,
+        playheadCanvasX,
+        0,
+        rightW,
+        h,
+        playheadCanvasX,
+        0,
+        rightW,
+        h
+      );
+      targetCtx.restore();
+
+      // Clear unplayed portion on overlayCanvas so 2-stage neon bloom applies strictly to played progress
+      oCtx.clearRect(playheadCanvasX, 0, rightW, h);
+    }
+
+    // 3B-Timeline: Luminous white-hot leading edge clipped strictly to the waveform pixels (no awkward poking stick)
+    if (clampedProg > 0.002 && clampedProg < 0.999) {
+      const edgeW = Math.max(14 * scaleFactor, spanW * 0.028);
+      oCtx.save();
+      oCtx.globalCompositeOperation = 'source-atop';
+      const leadGrad = oCtx.createLinearGradient(
+        playheadCanvasX - edgeW,
+        0,
+        playheadCanvasX,
+        0
+      );
+      leadGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      leadGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0.55)');
+      leadGrad.addColorStop(1, 'rgba(255, 255, 255, 0.98)');
+      oCtx.fillStyle = leadGrad;
+      oCtx.fillRect(playheadCanvasX - edgeW, 0, edgeW + 2, h);
+      oCtx.restore();
+    }
+  }
+
   // Stage 3A: Quarter-res medium neon halo (workCanvas)
   const wCtx = surface.workCtx ?? workCanvas.getContext('2d')!;
   wCtx.clearRect(0, 0, workCanvas.width, workCanvas.height);
@@ -1790,7 +1806,7 @@ export function renderStudioFrame(
   targetCtx.globalAlpha = 0.62 * wfLayout.opacity;
   targetCtx.drawImage(workCanvas, 0, 0, w, h);
   // Crisp core waveform
-  targetCtx.globalAlpha = 0.9 * wfLayout.opacity;
+  targetCtx.globalAlpha = 0.92 * wfLayout.opacity;
   targetCtx.drawImage(overlayCanvas, 0, 0, w, h);
   targetCtx.restore();
 }

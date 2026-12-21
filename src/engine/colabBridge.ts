@@ -1019,9 +1019,17 @@ def draw_waveform_roi(spec_col, plan, progress, time_sec):
     if plan["anim_mode"] == "timeline":
         ph_x = max(0, min(plan["w"], int(round(plan["x_start"] + min(1.0, max(0.0, progress)) * plan["span_w"]))))
         if ph_x < plan["w"]:
-            roi[:, ph_x:] = (roi[:, ph_x:].astype(np.uint16) * 138 >> 8).astype(np.uint8)
-        head_h = max(20, int(round(min(plan["wf_h"] * 0.17, plan["h"] * 0.22))))
-        cv2.line(roi, (ph_x, max(0, ay - head_h)), (ph_x, min(plan["roi_h"] - 1, ay + head_h)), (255, 255, 255), max(2, int(round(2.6 * sf))), cv2.LINE_AA)
+            # Crisp 22% unplayed silhouette on right side (strong contrast vs 100% blazing played left side)
+            roi[:, ph_x:] = (roi[:, ph_x:].astype(np.uint16) * 56 >> 8).astype(np.uint8)
+        # Luminous leading edge strictly on painted waveform pixels (no awkward stick poking below bars)
+        edge_w = max(8, int(round(plan["span_w"] * 0.025)))
+        x0_e = max(0, ph_x - edge_w)
+        if ph_x > x0_e:
+            sl = roi[:, x0_e:ph_x]
+            mask = (sl.max(axis=2, keepdims=True) > 12)
+            ramp = np.linspace(0.0, 0.85, ph_x - x0_e, dtype=np.float32)[None, :, None]
+            bright = np.clip(sl.astype(np.float32) + (255.0 - sl.astype(np.float32)) * ramp, 0, 255).astype(np.uint8)
+            roi[:, x0_e:ph_x] = np.where(mask, bright, sl)
 
     return roi
 
@@ -1190,6 +1198,11 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 over = np.clip((sf_arr - max_amp_idx) / max(1.0, window_frames * 0.15), 0.0, 1.0)
                 return np.where(sf_arr > max_amp_idx, base_vals * (1.0 - over), base_vals).astype(np.float32)
             if anim_mode == "timeline":
+                prog = f_idx / max(1, total_frames - 1)
+                boost = float(bass_env[f_idx] * 0.55 + amp_env[min(max_amp_idx, f_idx)] * 0.45) * 0.24
+                if boost > 0.005:
+                    dist = (u_rec - prog) / 0.055
+                    return np.clip(timeline_col + np.exp(-0.5 * dist * dist) * boost, 0.0, 1.0).astype(np.float32)
                 return timeline_col
             return mel_frames[:, f_idx]
 

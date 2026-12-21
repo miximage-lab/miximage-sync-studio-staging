@@ -522,7 +522,19 @@ export function sampleDspAtTime(
     if (span > 0.04) {
       for (let i = 0; i < bands; i++) {
         const rel = (specOut[i] - minBucket) / span;
-        specOut[i] = Math.min(1, Math.max(0, 0.14 + Math.pow(rel, 1.15) * 0.86));
+        specOut[i] = Math.min(1, Math.max(0, 0.14 + Math.pow(rel, 1.15) * 0.80));
+      }
+    }
+
+    // Add subtle live beat pulse right around the active playhead so Timeline feels alive as it sweeps
+    const liveAmp = sampleFloatArrayLinear(ampArr, exactFrame);
+    const beatBoost = (bassVal * 0.55 + liveAmp * 0.45) * 0.24;
+    if (beatBoost > 0.005) {
+      for (let i = 0; i < bands; i++) {
+        const u = bands <= 1 ? 0 : i / (bands - 1);
+        const dist = (u - progress) / 0.055;
+        const pulse = Math.exp(-0.5 * dist * dist) * beatBoost;
+        specOut[i] = Math.min(1, specOut[i] + pulse);
       }
     }
   } else {
