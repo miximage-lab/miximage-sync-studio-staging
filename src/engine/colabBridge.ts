@@ -14,7 +14,7 @@ import { encodeWav } from './dsp';
 export type RenderEngineMode = 'auto' | 'colab' | 'local';
 
 export const COLAB_GITHUB_NOTEBOOK_URL =
-  'https://colab.research.google.com/github/MIXIMAGE-BY-ZERODAY/miximage-sync-studio/blob/main/colab/MixImage_Studio_Colab_GPU.ipynb';
+  'https://colab.research.google.com/github/miximage-lab/miximage-sync-studio-staging/blob/main/colab/MixImage_Studio_Colab_GPU.ipynb';
 
 const STORAGE_KEY_COLAB_URL = 'miximage_colab_gpu_url_v1';
 const STORAGE_KEY_ENGINE_MODE = 'miximage_render_engine_mode_v1';
@@ -1576,7 +1576,7 @@ export function generateColabNotebookJson(): string {
           '# MixImage Studio — Colab GPU Render Server (L4 / T4 / A100)\n',
           '\n',
           '1. เลือกเมนู **Runtime → Change runtime type → L4 GPU** *(แนะนำสุด: มีชิป `h264_nvenc` แปลง MP4 เร็วมากและใช้โควตาน้อยกว่า A100 หลายเท่า)* หรือเลือก **T4 / A100** (รองรับอัตโนมัติทุกตัว)\n',
-          '2. กดปุ่ม **▶ Run** เซลล์ด้านล่าง แล้วคัดลอกลิงก์ `https://....trycloudflare.com` ไปวางในหน้า **ส่งออกวิดีโอ .MP4** ของ [MixImage Studio](https://mixmv.miximage.shop/)\n',
+          '2. กดปุ่ม **▶ Run** เซลล์ด้านล่าง แล้วคัดลอกลิงก์ `https://....trycloudflare.com` ไปวางในหน้า **ส่งออกวิดีโอ .MP4** ของ [MixImage Studio (Staging)](https://dev.miximage.shop/)\n',
           '3. หากปิด Colab หรือโควตาหมด หน้าเว็บจะ **สลับมาเรนเดอร์บนเครื่องให้อัตโนมัติ**\n',
         ],
       },
