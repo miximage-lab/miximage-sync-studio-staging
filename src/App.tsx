@@ -611,6 +611,38 @@ function StudioWorkspace() {
     drawFrameAtTime,
   ]);
 
+  // Helper: computes exact speaker-synced playback position compensating for AudioContext output/base latency
+  const getSyncedPlaybackPos = useCallback((state: typeof playStateRef.current) => {
+    const wallElapsed =
+      state.offsetSec + (performance.now() - state.startedAtPerfTime) / 1000;
+    const ctx = audioCtxRef.current;
+    if (ctx && ctx.state === 'running' && audioBufferRef.current) {
+      const baseLat = typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency) ? ctx.baseLatency : 0;
+      const outLat = typeof ctx.outputLatency === 'number' && Number.isFinite(ctx.outputLatency) ? ctx.outputLatency : 0;
+      const totalLat = Math.min(0.25, Math.max(0, baseLat + outLat));
+
+      let ctxTime = ctx.currentTime - totalLat;
+      if (typeof ctx.getOutputTimestamp === 'function') {
+        const ts = ctx.getOutputTimestamp();
+        if (ts && typeof ts.contextTime === 'number' && ts.contextTime > 0) {
+          const perfDelta =
+            typeof ts.performanceTime === 'number' && ts.performanceTime > 0
+              ? (performance.now() - ts.performanceTime) / 1000
+              : 0;
+          if (Math.abs(perfDelta) < 0.25) {
+            ctxTime = ts.contextTime + perfDelta;
+          }
+        }
+      }
+
+      const audioElapsed = state.offsetSec + (ctxTime - state.startedAtCtxTime);
+      if (audioElapsed >= -0.05 && Math.abs(audioElapsed - wallElapsed) < 0.8) {
+        return Math.max(0, audioElapsed);
+      }
+    }
+    return Math.max(0, wallElapsed);
+  }, []);
+
   // 7. Continuous animation loop when playing
   useEffect(() => {
     if (!isPlaying) return;
@@ -621,22 +653,7 @@ function StudioWorkspace() {
       const state = playStateRef.current;
       if (!state.isPlaying) return;
 
-      const wallElapsed =
-        state.offsetSec + (performance.now() - state.startedAtPerfTime) / 1000;
-      let elapsed = wallElapsed;
-
-      if (
-        audioCtxRef.current &&
-        audioCtxRef.current.state === 'running' &&
-        audioBufferRef.current
-      ) {
-        const audioElapsed =
-          state.offsetSec +
-          (audioCtxRef.current.currentTime - state.startedAtCtxTime);
-        if (audioElapsed >= 0 && Math.abs(audioElapsed - wallElapsed) < 0.8) {
-          elapsed = audioElapsed;
-        }
-      }
+      const elapsed = getSyncedPlaybackPos(state);
 
       if (elapsed >= state.durationSec) {
         stopAudioSource();
@@ -667,7 +684,7 @@ function StudioWorkspace() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, drawFrameAtTime, stopAudioSource]);
+  }, [isPlaying, drawFrameAtTime, getSyncedPlaybackPos, stopAudioSource]);
 
   // 8. Ensure AudioContext + AudioBuffer exist for playback
   const ensureAudioReady = useCallback(async () => {
@@ -704,8 +721,6 @@ function StudioWorkspace() {
       const ctx = await ensureAudioReady();
       stopAudioSource();
 
-      const nowPerf = performance.now();
-      playStateRef.current.startedAtPerfTime = nowPerf;
       playStateRef.current.offsetSec = offsetSec;
 
       if (ctx && audioBufferRef.current && gainNodeRef.current) {
@@ -722,13 +737,18 @@ function StudioWorkspace() {
           Math.min(absoluteOffset, Math.max(0, audioBufferRef.current.duration - 0.05))
         );
         const remainingClipSec = Math.max(0.05, playStateRef.current.durationSec - offsetSec);
+        const scheduleAheadSec = 0.02;
+        const scheduledAt = ctx.currentTime + scheduleAheadSec;
         src.start(
-          0,
+          scheduledAt,
           isDemoAudio ? absoluteOffset % audioBufferRef.current.duration : clamped,
           remainingClipSec
         );
         sourceNodeRef.current = src;
-        playStateRef.current.startedAtCtxTime = ctx.currentTime;
+        playStateRef.current.startedAtCtxTime = scheduledAt;
+        playStateRef.current.startedAtPerfTime = performance.now() + scheduleAheadSec * 1000;
+      } else {
+        playStateRef.current.startedAtPerfTime = performance.now();
       }
 
       playStateRef.current.isPlaying = true;
@@ -740,18 +760,7 @@ function StudioWorkspace() {
   const handleTogglePlay = useCallback(() => {
     if (!dspResult) return;
     if (playStateRef.current.isPlaying) {
-      const wallPos =
-        playStateRef.current.offsetSec +
-        (performance.now() - playStateRef.current.startedAtPerfTime) / 1000;
-      let currentPos = wallPos;
-      if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
-        const audioPos =
-          playStateRef.current.offsetSec +
-          (audioCtxRef.current.currentTime - playStateRef.current.startedAtCtxTime);
-        if (audioPos >= 0 && Math.abs(audioPos - wallPos) < 0.8) {
-          currentPos = audioPos;
-        }
-      }
+      const currentPos = getSyncedPlaybackPos(playStateRef.current);
       stopAudioSource();
       if (loadedVideo && !loadedVideo.paused) {
         loadedVideo.pause();
@@ -767,7 +776,7 @@ function StudioWorkspace() {
           : playStateRef.current.offsetSec;
       startPlaybackAt(startAt);
     }
-  }, [dspResult, effectiveDuration, loadedVideo, startPlaybackAt, stopAudioSource]);
+  }, [dspResult, effectiveDuration, getSyncedPlaybackPos, loadedVideo, startPlaybackAt, stopAudioSource]);
 
   const handleRestart = useCallback(() => {
     if (playStateRef.current.isPlaying) {
@@ -1073,20 +1082,18 @@ function StudioWorkspace() {
   const handleOpenRenderModal = useCallback(() => {
     // Pause live preview playback so export gets full GPU/CPU bandwidth
     if (playStateRef.current.isPlaying) {
-      const wallPos =
-        playStateRef.current.offsetSec +
-        (performance.now() - playStateRef.current.startedAtPerfTime) / 1000;
+      const syncedPos = getSyncedPlaybackPos(playStateRef.current);
       stopAudioSource();
       if (loadedVideo && !loadedVideo.paused) {
         loadedVideo.pause();
       }
       playStateRef.current.isPlaying = false;
-      playStateRef.current.offsetSec = Math.min(wallPos, effectiveDuration);
+      playStateRef.current.offsetSec = Math.min(syncedPos, effectiveDuration);
       setIsPlaying(false);
       setCurrentTime(playStateRef.current.offsetSec);
     }
     setIsRenderModalOpen(true);
-  }, [effectiveDuration, loadedVideo, stopAudioSource]);
+  }, [effectiveDuration, getSyncedPlaybackPos, loadedVideo, stopAudioSource]);
   const handleCloseRenderModal = useCallback(() => setIsRenderModalOpen(false), []);
   const handleOpenGoogleDrive = useCallback(() => setActiveTab('drive'), []);
 

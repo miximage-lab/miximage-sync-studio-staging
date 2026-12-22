@@ -133,11 +133,46 @@ test('sampleDspAtTime supports spectrum, recorder, and timeline animation modes'
   );
 
   // Timeline supports both full-song and trimmed clip progress (0..1 within [clipStartSec, clipStartSec + clipDurationSec])
-  const specOut = new Float32Array(64);
-  const tlMid = sampleDspAtTime(dsp, 3.0, specOut, 'timeline');
-  assert.ok(Math.abs(tlMid.progress - 0.5) < 0.05);
-  assert.ok(specOut.some((v) => v > 0.1));
+  // AND modulates the ENTIRE waveform live with real music rhythm (including far ends away from playhead!)
+  const specTlLoud = new Float32Array(64);
+  const specTlQuiet = new Float32Array(64);
+  const tlMid = sampleDspAtTime(dsp, 0.05, specTlLoud, 'timeline');
+  sampleDspAtTime(dsp, 0.38, specTlQuiet, 'timeline'); // between kicks — quieter overall
+  assert.ok(tlMid.progress < 0.1);
+  assert.ok(specTlLoud.some((v) => v > 0.1));
 
+  // Bars far away from playhead (e.g. indices 50..60 near the end of the song) must still move with real rhythm
+  const loudFarAvg = specTlLoud.slice(50, 60).reduce((a, b) => a + b, 0) / 10;
+  const quietFarAvg = specTlQuiet.slice(50, 60).reduce((a, b) => a + b, 0) / 10;
+  assert.ok(
+    Math.abs(loudFarAvg - quietFarAvg) > 0.05,
+    `Timeline far bars must dance with real music rhythm (loud=${loudFarAvg.toFixed(3)}, quiet=${quietFarAvg.toFixed(3)})`
+  );
+
+  // Bass isolation: mutating bassEnv must NOT alter timeline/spectrum/recorder waveform output
+  const dspNoBass: typeof dsp = {
+    ...dsp,
+    bassEnv: new Float32Array(dsp.bassEnv.length),
+    bassOnsetFlux: new Float32Array(dsp.bassOnsetFlux.length),
+  };
+  for (const mode of ['spectrum', 'timeline', 'recorder'] as const) {
+    const a = new Float32Array(64);
+    const b = new Float32Array(64);
+    sampleDspAtTime(dsp, 1.5, a, mode);
+    sampleDspAtTime(dspNoBass, 1.5, b, mode);
+    assert.deepEqual(Array.from(a), Array.from(b), `${mode} waveform must not depend on bassEnv`);
+  }
+
+  // FPS-invariance: 30 FPS and 60 FPS analysis peak at the exact same beat timestamp
+  const dsp60 = analyzeAudioSamples(samples, 22050, 60, 64);
+  const spec30 = new Float32Array(64);
+  const spec60 = new Float32Array(64);
+  sampleDspAtTime(dsp, 0.5, spec30, 'spectrum');
+  sampleDspAtTime(dsp60, 0.5, spec60, 'spectrum');
+  const maxDiff = spec30.reduce((m, v, idx) => Math.max(m, Math.abs(v - spec60[idx])), 0);
+  assert.ok(maxDiff < 0.08, `30 FPS vs 60 FPS spectrum mismatch too large: ${maxDiff.toFixed(3)}`);
+
+  const specOut = new Float32Array(64);
   const tlTrimmed = sampleDspAtTime(dsp, 3.0, specOut, 'timeline', 2.0, 2.0);
   assert.ok(Math.abs(tlTrimmed.progress - 0.5) < 0.05, 'Trimmed timeline progress should be 50% at 3s of [2s..4s]');
 });

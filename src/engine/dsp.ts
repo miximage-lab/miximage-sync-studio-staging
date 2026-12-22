@@ -184,11 +184,22 @@ export function analyzeAudioSamples(
   const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
   const nBins = nFft / 2 + 1;
 
-  // Precompute Hann window
+  // Precompute Hann windows:
+  // - 2048-sample centered window for high-resolution FFT / bass (20-150Hz) / Mel spectrum
+  // - 1024-sample centered Hann-weighted window for pinpoint RMS loudness (Recorder-style & Timeline)
   const hann = new Float64Array(nFft);
   for (let i = 0; i < nFft; i++) {
     hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / nFft));
   }
+  const rmsWin = 1024;
+  const rmsHann = new Float64Array(rmsWin);
+  let rmsHannSum = 0;
+  for (let i = 0; i < rmsWin; i++) {
+    const w = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / rmsWin));
+    rmsHann[i] = w;
+    rmsHannSum += w;
+  }
+  const rmsHalfOffset = (nFft - rmsWin) / 2;
 
   // Bass bin indices (20Hz - 150Hz)
   const bassBinIndices: number[] = [];
@@ -221,11 +232,15 @@ export function analyzeAudioSamples(
     for (let i = 0; i < nFft; i++) {
       const sampleIdx = start + i;
       const s = sampleIdx >= 0 && sampleIdx < samples.length ? samples[sampleIdx] : 0;
-      sumSq += s * s;
       re[i] = s * hann[i];
       im[i] = 0;
+      const rIdx = i - rmsHalfOffset;
+      if (rIdx >= 0 && rIdx < rmsWin) {
+        sumSq += s * s * rmsHann[rIdx];
+      }
     }
-    const rms = Math.sqrt(sumSq / nFft);
+    // Tight Hann-weighted RMS centered at exact t = f / fps (zero transient smear)
+    const rms = Math.sqrt(sumSq / Math.max(1e-8, rmsHannSum));
     ampRaw[f] = rms;
     if (rms > maxAmpRaw) maxAmpRaw = rms;
 
@@ -267,33 +282,35 @@ export function analyzeAudioSamples(
     }
   }
 
-  // Normalize bass_raw & apply crisp Attack/Release Envelope (0.80 / 0.28) for Screen Bass-Sync
+  // Normalize bass_raw & apply FPS-invariant Attack/Release Envelope (dedicated to Background Image Bass-Sync ONLY)
   if (maxBassRaw > 0) {
     for (let f = 0; f < totalFrames; f++) {
       bassRaw[f] /= maxBassRaw;
     }
   }
 
+  const fpsScale = 30.0 / Math.max(15, fps);
+  const bassAttack = 1.0 - Math.pow(1.0 - 0.82, fpsScale);
+  const bassRelease = 1.0 - Math.pow(1.0 - 0.28, fpsScale);
   const bassEnvRaw = new Float32Array(totalFrames);
-  const attack = 0.80;
-  const release = 0.28;
-  bassEnvRaw[0] = Math.pow(bassRaw[0] * attack, 1.35);
+  bassEnvRaw[0] = Math.pow(bassRaw[0] * bassAttack, 1.35);
 
-  let envPrev = bassRaw[0] * attack;
+  let envPrev = bassRaw[0] * bassAttack;
   for (let f = 1; f < totalFrames; f++) {
     if (bassRaw[f] > envPrev) {
-      envPrev = attack * bassRaw[f] + (1.0 - attack) * envPrev;
+      envPrev = bassAttack * bassRaw[f] + (1.0 - bassAttack) * envPrev;
     } else {
-      envPrev = release * bassRaw[f] + (1.0 - release) * envPrev;
+      envPrev = bassRelease * bassRaw[f] + (1.0 - bassRelease) * envPrev;
     }
     bassEnvRaw[f] = Math.pow(Math.max(0, envPrev), 1.35);
   }
-  const bassEnv = gaussianFilter1dRow(bassEnvRaw, 0.7);
+  const bassEnv = gaussianFilter1dRow(bassEnvRaw, 0.7 / fpsScale);
 
-  // Onset Flux: current frame bass energy minus moving average of previous 8 frames, clamped >= 0 (smooth kick onset for breathing pulse)
+  // Onset Flux: FPS-invariant ~267ms moving average baseline (8 frames @ 30fps, 16 frames @ 60fps)
+  const onsetWinFrames = Math.max(4, Math.round(8 / fpsScale));
   const bassOnsetFluxRaw = new Float32Array(totalFrames);
   for (let f = 0; f < totalFrames; f++) {
-    const winStart = Math.max(0, f - 8);
+    const winStart = Math.max(0, f - onsetWinFrames);
     const count = f - winStart;
     let sum = 0;
     for (let k = winStart; k < f; k++) {
@@ -302,7 +319,7 @@ export function analyzeAudioSamples(
     const prevAvg = count > 0 ? sum / count : 0;
     bassOnsetFluxRaw[f] = Math.min(1.0, Math.max(0, bassEnv[f] - prevAvg));
   }
-  const bassOnsetFlux = gaussianFilter1dRow(bassOnsetFluxRaw, 0.55);
+  const bassOnsetFlux = gaussianFilter1dRow(bassOnsetFluxRaw, 0.55 / fpsScale);
 
   let peakBassFrames = 0;
   for (let f = 0; f < totalFrames; f++) {
@@ -321,8 +338,7 @@ export function analyzeAudioSamples(
 
   // Zero-lag Beat/Pitch Envelope:
   // Fast attack (hits on the exact millisecond of the beat/note) + smooth exponential gravity decay (glides down fluidly without jitter)
-  const fpsScale = 30.0 / Math.max(15, fps);
-  const melAttack = 1.0 - Math.pow(1.0 - 0.86, fpsScale);
+  const melAttack = 1.0 - Math.pow(1.0 - 0.88, fpsScale);
   const melRelease = 1.0 - Math.pow(1.0 - 0.24, fpsScale);
 
   const tempMel: Float32Array[] = [];
@@ -526,16 +542,20 @@ export function sampleDspAtTime(
       }
     }
 
-    // Add subtle live beat pulse right around the active playhead so Timeline feels alive as it sweeps
+    // Modulate the ENTIRE Timeline waveform live with real musical rhythm (full-band RMS loudness + live Mel bands)
+    // Strictly NO bassVal injection — bass remains dedicated to the background image punch!
     const liveAmp = sampleFloatArrayLinear(ampArr, exactFrame);
-    const beatBoost = (bassVal * 0.55 + liveAmp * 0.45) * 0.24;
-    if (beatBoost > 0.005) {
-      for (let i = 0; i < bands; i++) {
-        const u = bands <= 1 ? 0 : i / (bands - 1);
-        const dist = (u - progress) / 0.055;
-        const pulse = Math.exp(-0.5 * dist * dist) * beatBoost;
-        specOut[i] = Math.min(1, specOut[i] + pulse);
-      }
+    const melBands = Math.min(bands, dsp.melSpec.length);
+    for (let i = 0; i < bands; i++) {
+      const u = bands <= 1 ? 0 : i / (bands - 1);
+      // Symmetric frequency mapping so left/right timeline ends stay balanced while every bar dances live to the music
+      const dist = Math.abs(u - 0.5) * 2;
+      const bandIdx = Math.min(melBands - 1, Math.max(0, Math.round(dist * (melBands - 1) * 0.9)));
+      const liveBand =
+        (dsp.melSpec[bandIdx]?.[f0] ?? 0) * (1 - smoothFrac) +
+        (dsp.melSpec[bandIdx]?.[f1] ?? 0) * smoothFrac;
+      const rhythmMod = 0.42 + 0.52 * liveAmp + 0.16 * liveBand;
+      specOut[i] = Math.min(1, Math.max(0, specOut[i] * rhythmMod));
     }
   } else {
     const melBands = Math.min(bands, dsp.melSpec.length);

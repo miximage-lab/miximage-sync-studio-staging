@@ -777,45 +777,118 @@ def fit_frame_to_canvas(img, target_w, target_h, fit_mode):
     return canvas
 
 
+def _apply_ar_envelope(arr, attack, release):
+    out = np.empty_like(arr, dtype=np.float32)
+    if len(arr) == 0:
+        return out
+    prev = float(arr[0])
+    out[0] = prev
+    for i in range(1, len(arr)):
+        v = float(arr[i])
+        if v > prev:
+            prev = attack * v + (1.0 - attack) * prev
+        else:
+            prev = release * v + (1.0 - release) * prev
+        out[i] = prev
+    return out
+
+
 def analyze_audio(audio_path, fps, duration_sec, n_bars=64):
     y, sr = librosa.load(audio_path, sr=22050, mono=True)
     if len(y) == 0:
         y = np.zeros(int(sr * max(1.0, duration_sec)), dtype=np.float32)
     total_frames = max(1, int(round(duration_sec * fps)))
-    hop = max(64, int(round(sr / fps)))
+    hop = max(64, int(round(sr / float(fps))))
+    fps_scale = 30.0 / max(15.0, float(fps))
 
+    # 1. Centered STFT (2048) & tighter Hann-weighted centered RMS (1024) for 0ms transient accuracy
     n_fft = 2048
-    stft_mag = np.abs(librosa.stft(y, n_fft=n_fft, hop_length=hop))
+    stft_mag = np.abs(librosa.stft(y, n_fft=n_fft, hop_length=hop, center=True))
     freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
     bass_mask = (freqs >= 20) & (freqs <= 150)
-    bass_raw = stft_mag[bass_mask].mean(axis=0) if np.any(bass_mask) else np.zeros(stft_mag.shape[1])
+    bass_raw = stft_mag[bass_mask].mean(axis=0) if np.any(bass_mask) else np.zeros(stft_mag.shape[1], dtype=np.float32)
 
-    rms_raw = librosa.feature.rms(y=y, frame_length=n_fft, hop_length=hop)[0]
+    rms_raw = librosa.feature.rms(y=y, frame_length=1024, hop_length=hop, center=True)[0]
 
-    mel = librosa.feature.melspectrogram(y=y, sr=sr, n_fft=n_fft, hop_length=hop, n_mels=n_bars, fmin=30, fmax=min(11000, sr // 2))
-    mel_db = librosa.power_to_db(mel, ref=np.max)
-    mel_norm = np.clip((mel_db + 42.0) / 42.0, 0.0, 1.0) ** 1.15
+    mel = librosa.feature.melspectrogram(
+        S=stft_mag ** 2,
+        sr=sr,
+        n_mels=n_bars,
+        fmin=30,
+        fmax=min(12000, sr // 2),
+    )
 
-    src_t = np.linspace(0.0, 1.0, num=max(1, len(bass_raw)))
-    dst_t = np.linspace(0.0, 1.0, num=total_frames)
-    bass_env = np.interp(dst_t, src_t, bass_raw / (bass_raw.max() + 1e-8))
-    bass_env = gaussian_filter1d(np.clip(bass_env, 0.0, 1.0) ** 1.35, sigma=max(0.8, fps / 35.0))
+    # Exact sample-accurate timestamps (frame k sits at k * hop / sr — ZERO linspace drift on long songs!)
+    dst_sec = np.arange(total_frames, dtype=np.float64) / float(fps)
+    bass_t = np.arange(len(bass_raw), dtype=np.float64) * (float(hop) / float(sr))
+    rms_t = np.arange(len(rms_raw), dtype=np.float64) * (float(hop) / float(sr))
+    mel_t = np.arange(mel.shape[1], dtype=np.float64) * (float(hop) / float(sr))
 
-    p10 = float(np.percentile(rms_raw, 10)) if len(rms_raw) > 0 else 0.0
-    p98 = float(np.percentile(rms_raw, 98)) if len(rms_raw) > 0 else float(rms_raw.max() + 1e-8)
+    # 2. Dedicated Bass-Sync Envelope (20-150Hz) + Onset Flux (Background Image Punch ONLY)
+    bass_norm = np.interp(dst_sec, bass_t, bass_raw / (float(bass_raw.max()) + 1e-8))
+    bass_attack = 1.0 - ((1.0 - 0.82) ** fps_scale)
+    bass_release = 1.0 - ((1.0 - 0.28) ** fps_scale)
+    bass_env = _apply_ar_envelope(np.clip(bass_norm, 0.0, 1.0).astype(np.float32), bass_attack, bass_release)
+    bass_env = gaussian_filter1d(np.clip(bass_env, 0.0, 1.0) ** 1.35, sigma=max(0.55, 0.7 / fps_scale))
+
+    onset_win = max(4, int(round(8.0 / fps_scale)))
+    onset_raw = np.zeros(total_frames, dtype=np.float32)
+    for f_i in range(total_frames):
+        s0 = max(0, f_i - onset_win)
+        if f_i > s0:
+            onset_raw[f_i] = min(1.0, max(0.0, float(bass_env[f_i] - bass_env[s0:f_i].mean())))
+    bass_onset_flux = gaussian_filter1d(onset_raw, sigma=max(0.45, 0.55 / fps_scale))
+
+    # 3. Tight RMS loudness envelope with adaptive dynamic contrast (Recorder-style & Timeline)
+    rms_aligned = np.interp(dst_sec, rms_t, rms_raw)
+    p10 = float(np.percentile(rms_aligned, 10)) if len(rms_aligned) > 0 else 0.0
+    p98 = float(np.percentile(rms_aligned, 98)) if len(rms_aligned) > 0 else float(rms_aligned.max() + 1e-8)
     dyn_floor = p10 * 0.65
-    dyn_span = max(float(rms_raw.max()) * 0.15, p98 - dyn_floor, 1e-8)
-    amp_lin = np.clip((rms_raw - dyn_floor) / dyn_span, 0.0, 1.0)
-    amp_env = np.interp(dst_t, np.linspace(0.0, 1.0, num=max(1, len(amp_lin))), amp_lin)
-    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0) ** 1.28, sigma=max(0.55, fps / 50.0))
+    dyn_span = max(float(rms_aligned.max()) * 0.15, p98 - dyn_floor, 1e-8)
+    amp_lin = np.clip((rms_aligned - dyn_floor) / dyn_span, 0.0, 1.0) ** 1.28
+    amp_attack = 1.0 - ((1.0 - 0.86) ** fps_scale)
+    amp_release = 1.0 - ((1.0 - 0.34) ** fps_scale)
+    amp_env = _apply_ar_envelope(amp_lin.astype(np.float32), amp_attack, amp_release)
+    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0), sigma=max(0.45, 0.55 / fps_scale))
 
+    # 4. 64-band Mel spectrogram with perceptual frequency tilt + adaptive ref + AR envelope (matching dsp.ts)
+    tilt = (1.0 + (np.arange(n_bars, dtype=np.float32) / max(1, n_bars - 1)) ** 1.15 * 8.5)[:, None]
+    mel_w = mel * tilt
+    global_max = float(mel_w.max()) + 1e-10
+    mel_attack = 1.0 - ((1.0 - 0.88) ** fps_scale)
+    mel_release = 1.0 - ((1.0 - 0.24) ** fps_scale)
     mel_frames = np.zeros((n_bars, total_frames), dtype=np.float32)
-    src_mt = np.linspace(0.0, 1.0, num=max(1, mel_norm.shape[1]))
     for b in range(n_bars):
-        row = np.interp(dst_t, src_mt, mel_norm[b])
-        mel_frames[b] = gaussian_filter1d(row, sigma=max(0.8, fps / 30.0))
+        local_max = float(mel_w[b].max())
+        ref_max = max(global_max * 0.06, local_max * 0.68 + global_max * 0.32, 1e-10)
+        ratio = np.maximum(1e-10, mel_w[b] / ref_max)
+        db = 10.0 * np.log10(ratio)
+        raw_norm = np.clip((db + 42.0) / 42.0, 0.0, 1.0)
+        smooth_norm = raw_norm * raw_norm * (3.0 - 2.0 * raw_norm)
+        shaped = (smooth_norm ** 1.18).astype(np.float32)
+        aligned = np.interp(dst_sec, mel_t, shaped).astype(np.float32)
+        env_row = _apply_ar_envelope(aligned, mel_attack, mel_release)
+        mel_frames[b] = gaussian_filter1d(np.clip(env_row, 0.0, 1.0), sigma=max(0.55, 0.82 / fps_scale))
 
-    return bass_env.astype(np.float32), amp_env.astype(np.float32), mel_frames
+    # 5-tap spatial smoothing across adjacent Mel bands
+    if n_bars >= 3:
+        mel_pad = np.pad(mel_frames, ((2, 2), (0, 0)), mode="edge")
+        mel_frames = np.clip(
+            mel_pad[:-4] * 0.09
+            + mel_pad[1:-3] * 0.23
+            + mel_pad[2:-2] * 0.36
+            + mel_pad[3:-1] * 0.23
+            + mel_pad[4:] * 0.09,
+            0.0,
+            1.0,
+        ).astype(np.float32)
+
+    return (
+        bass_env.astype(np.float32),
+        bass_onset_flux.astype(np.float32),
+        amp_env.astype(np.float32),
+        mel_frames,
+    )
 
 
 def build_profile_fast(spec_col, count, is_time_mode, smooth_passes=2):
@@ -897,9 +970,10 @@ def prepare_waveform_plan(w, h, cfg):
 
     colors = []
     xs = []
+    is_linear_color = is_time_mode or style in ("bars_3d", "double_flame", "mesh_ribbon")
     for i in range(pts):
         u = i / max(1, pts - 1)
-        col = sample_color3_bgr(c1, c_mid, c2, u) if is_time_mode else sample_color3_bgr(c2, c_mid, c1, 1.0 - abs(u - 0.5) * 2.0)
+        col = sample_color3_bgr(c1, c_mid, c2, u) if is_linear_color else sample_color3_bgr(c2, c_mid, c1, 1.0 - abs(u - 0.5) * 2.0)
         colors.append(col)
         xs.append(int(round(x_start + (i + 0.5) * step)) if is_bar else int(round(x_start + u * span_w)))
 
@@ -934,7 +1008,7 @@ def prepare_waveform_plan(w, h, cfg):
     }
 
 
-def draw_waveform_roi(spec_col, plan, progress, time_sec):
+def draw_waveform_roi(spec_col, plan, time_sec):
     roi = np.zeros((plan["roi_h"], plan["w"], 3), dtype=np.uint8)
     if not plan["show"]:
         return roi
@@ -1016,47 +1090,57 @@ def draw_waveform_roi(spec_col, plan, progress, time_sec):
             cv2.line(roi, (xs[i], int(bot_ys[i])), (xs[i + 1], int(bot_ys[i + 1])), colors[i], t_bot, cv2.LINE_AA)
         cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), (245, 250, 255), max(1, int(round(2.0 * sf))), cv2.LINE_AA)
 
-    if plan["anim_mode"] == "timeline":
-        ph_x = max(0, min(plan["w"], int(round(plan["x_start"] + min(1.0, max(0.0, progress)) * plan["span_w"]))))
-        if ph_x < plan["w"]:
-            # Crisp 22% unplayed silhouette on right side (strong contrast vs 100% blazing played left side)
-            roi[:, ph_x:] = (roi[:, ph_x:].astype(np.uint16) * 56 >> 8).astype(np.uint8)
-        # Luminous leading edge strictly on painted waveform pixels (no awkward stick poking below bars)
-        edge_w = max(8, int(round(plan["span_w"] * 0.025)))
-        x0_e = max(0, ph_x - edge_w)
-        if ph_x > x0_e:
-            sl = roi[:, x0_e:ph_x]
-            mask = (sl.max(axis=2, keepdims=True) > 12)
-            ramp = np.linspace(0.0, 0.85, ph_x - x0_e, dtype=np.float32)[None, :, None]
-            bright = np.clip(sl.astype(np.float32) + (255.0 - sl.astype(np.float32)) * ramp, 0, 255).astype(np.uint8)
-            roi[:, x0_e:ph_x] = np.where(mask, bright, sl)
-
     return roi
 
 
-def composite_frame_cpu(src_frame, roi, bass_val, bass_intensity, plan):
+def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, plan, progress):
     h, w = src_frame.shape[:2]
-    p = min(1.0, max(0.0, float(bass_val)))
-    smooth_p = p * p * (3.0 - 2.0 * p)
-    zoom = 1.0 + (smooth_p ** 1.4) * 0.048 * float(bass_intensity) if bass_intensity > 0.001 and bass_val > 0.02 else 1.0
+    raw_punch = min(1.0, max(0.0, float(bass_val) * 0.58 + float(onset_flux) * 0.42))
+    smooth_p = raw_punch * raw_punch * (3.0 - 2.0 * raw_punch)
+    zoom = 1.0 + (smooth_p ** 1.4) * 0.048 * float(bass_intensity) if bass_intensity > 0.001 and raw_punch > 0.02 else 1.0
     if zoom > 1.0005:
         crop_w = max(2, int(round(w / zoom)))
         crop_h = max(2, int(round(h / zoom)))
         x0 = (w - crop_w) // 2
         y0 = (h - crop_h) // 2
         frame = cv2.resize(src_frame[y0:y0 + crop_h, x0:x0 + crop_w], (w, h), interpolation=cv2.INTER_LINEAR)
-        if smooth_p > 0.12:
-            bloom_a = min(0.20, (smooth_p ** 2.2) * 0.25 * float(bass_intensity))
-            if bloom_a > 0.008:
+        if smooth_p > 0.10:
+            bloom_a = min(0.22, (smooth_p ** 2.2) * 0.28 * float(bass_intensity))
+            if bloom_a > 0.005:
                 frame = cv2.addWeighted(frame, 1.0 + bloom_a, frame, 0.0, 0)
     else:
         frame = src_frame.copy()
 
-    if not plan["show"]:
+    if not plan["show"] or roi is None:
         return frame
 
     opacity = plan["opacity"]
     ry0, ry1, rh = plan["roi_y0"], plan["roi_y1"], plan["roi_h"]
+    if plan["anim_mode"] == "timeline":
+        ph_x = max(0, min(w, int(round(plan["x_start"] + min(1.0, max(0.0, progress)) * plan["span_w"]))))
+        played_roi = roi.copy()
+        if ph_x < w:
+            played_roi[:, ph_x:] = 0
+        edge_w = max(8, int(round(plan["span_w"] * 0.025)))
+        x0_e = max(0, ph_x - edge_w)
+        if ph_x > x0_e:
+            sl = played_roi[:, x0_e:ph_x]
+            mask = (sl.max(axis=2, keepdims=True) > 12)
+            ramp = np.linspace(0.0, 0.85, ph_x - x0_e, dtype=np.float32)[None, :, None]
+            bright = np.clip(sl.astype(np.float32) + (255.0 - sl.astype(np.float32)) * ramp, 0, 255).astype(np.uint8)
+            played_roi[:, x0_e:ph_x] = np.where(mask, bright, sl)
+        # Apply 2-stage neon bloom strictly to played left side; keep unplayed right side as crisp 24% silhouette
+        sw, sh = max(32, w // 4), max(16, rh // 4)
+        tw, th = max(16, w // 10), max(8, rh // 10)
+        med = cv2.resize(cv2.resize(played_roi, (sw, sh), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
+        wide = cv2.resize(cv2.resize(med, (tw, th), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
+        glow = cv2.addWeighted(played_roi, 0.92 * opacity, med, 0.62 * opacity, 0)
+        glow = cv2.addWeighted(glow, 1.0, wide, 0.88 * opacity, 0)
+        if ph_x < w:
+            glow[:, ph_x:] = np.clip(glow[:, ph_x:].astype(np.uint16) + (roi[:, ph_x:].astype(np.uint16) * int(round(62 * opacity)) >> 8), 0, 255).astype(np.uint8)
+        frame[ry0:ry1] = cv2.add(frame[ry0:ry1], glow)
+        return frame
+
     sw, sh = max(32, w // 4), max(16, rh // 4)
     tw, th = max(16, w // 10), max(8, rh // 10)
     med = cv2.resize(cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
@@ -1091,7 +1175,7 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
         plan = prepare_waveform_plan(w, h, cfg)
         anim_mode = plan["anim_mode"]
 
-        bass_env, amp_env, mel_frames = analyze_audio(audio_path, fps, duration_sec, n_bars=64)
+        bass_env, bass_onset_flux, amp_env, mel_frames = analyze_audio(audio_path, fps, duration_sec, n_bars=64)
         total_frames = len(bass_env)
 
         base_img = None
@@ -1183,13 +1267,18 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 tl_vals[bi] = float(seg.mean() * 0.5 + seg.max() * 0.5) if len(seg) > 0 else 0.0
             tl_min, tl_max = float(tl_vals.min()), float(tl_vals.max())
             if (tl_max - tl_min) > 0.04:
-                tl_vals = np.clip(0.14 + (((tl_vals - tl_min) / (tl_max - tl_min)) ** 1.15) * 0.86, 0.0, 1.0)
+                tl_vals = np.clip(0.14 + (((tl_vals - tl_min) / (tl_max - tl_min)) ** 1.15) * 0.80, 0.0, 1.0)
             timeline_col = tl_vals.astype(np.float32)
 
         n_loop = len(loop_frames)
         amp_indices = np.arange(len(amp_env))
         u_rec = np.linspace(0.0, 1.0, 64)
         max_amp_idx = max(0, len(amp_env) - 1)
+        tl_sym_band_idx = np.clip(
+            np.round(np.abs(u_rec - 0.5) * 2.0 * (mel_frames.shape[0] - 1) * 0.9).astype(np.int32),
+            0,
+            mel_frames.shape[0] - 1,
+        )
 
         def get_spec_col(f_idx):
             if anim_mode == "recorder":
@@ -1198,12 +1287,12 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 over = np.clip((sf_arr - max_amp_idx) / max(1.0, window_frames * 0.15), 0.0, 1.0)
                 return np.where(sf_arr > max_amp_idx, base_vals * (1.0 - over), base_vals).astype(np.float32)
             if anim_mode == "timeline":
-                prog = f_idx / max(1, total_frames - 1)
-                boost = float(bass_env[f_idx] * 0.55 + amp_env[min(max_amp_idx, f_idx)] * 0.45) * 0.24
-                if boost > 0.005:
-                    dist = (u_rec - prog) / 0.055
-                    return np.clip(timeline_col + np.exp(-0.5 * dist * dist) * boost, 0.0, 1.0).astype(np.float32)
-                return timeline_col
+                # Modulate the ENTIRE Timeline waveform live with real full-band RMS + symmetric Mel energy
+                # (Strictly NO bass_env injection — bass stays dedicated to background image punch!)
+                live_amp = float(amp_env[min(max_amp_idx, f_idx)])
+                live_band = mel_frames[tl_sym_band_idx, min(mel_frames.shape[1] - 1, f_idx)]
+                rhythm_mod = 0.42 + 0.52 * live_amp + 0.16 * live_band
+                return np.clip(timeline_col * rhythm_mod, 0.0, 1.0).astype(np.float32)
             return mel_frames[:, f_idx]
 
         def get_loop_idx(f_idx):
@@ -1249,7 +1338,7 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 # Step 1: Multi-thread ROI waveform rendering (GIL-free OpenCV across CPU cores)
                 if show_wf:
                     rois = list(pool.map(
-                        lambda fi: draw_waveform_roi(get_spec_col(fi), plan, fi / max(1, total_frames - 1), fi / max(1, fps)),
+                        lambda fi: draw_waveform_roi(get_spec_col(fi), plan, fi / max(1, fps)),
                         frame_ids,
                     ))
                     roi_stack = np.stack(rois, axis=0)
@@ -1265,10 +1354,14 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                         else:
                             src_t = base_gpu.expand(cur_b, -1, -1, -1)
 
-                        b_vals = np.clip(bass_env[b_start:b_end], 0.0, 1.0)
-                        smooth_p = b_vals * b_vals * (3.0 - 2.0 * b_vals)
-                        if bass_intensity > 0.001 and np.any(b_vals > 0.02):
-                            zooms = np.where(b_vals > 0.02, 1.0 + (smooth_p ** 1.4) * 0.048 * bass_intensity, 1.0).astype(np.float32)
+                        raw_punch = np.clip(
+                            bass_env[b_start:b_end] * 0.58 + bass_onset_flux[b_start:b_end] * 0.42,
+                            0.0,
+                            1.0,
+                        )
+                        smooth_p = raw_punch * raw_punch * (3.0 - 2.0 * raw_punch)
+                        if bass_intensity > 0.001 and np.any(raw_punch > 0.02):
+                            zooms = np.where(raw_punch > 0.02, 1.0 + (smooth_p ** 1.4) * 0.048 * bass_intensity, 1.0).astype(np.float32)
                             if np.any(zooms > 1.0005):
                                 inv_z = 1.0 / zooms
                                 theta = np.zeros((cur_b, 2, 3), dtype=np.float32)
@@ -1279,8 +1372,8 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                                 out_t = F.grid_sample(src_t, grid, mode="bilinear", padding_mode="border", align_corners=False)
                             else:
                                 out_t = src_t.clone()
-                            bloom_a = np.where(smooth_p > 0.12, np.minimum(0.20, (smooth_p ** 2.2) * 0.25 * bass_intensity), 0.0).astype(np.float32)
-                            if np.any(bloom_a > 0.008):
+                            bloom_a = np.where(smooth_p > 0.10, np.minimum(0.22, (smooth_p ** 2.2) * 0.28 * bass_intensity), 0.0).astype(np.float32)
+                            if np.any(bloom_a > 0.005):
                                 gain_t = torch.from_numpy(1.0 + bloom_a).to(device=device, dtype=torch.float16).view(cur_b, 1, 1, 1)
                                 out_t = out_t * gain_t
                         else:
@@ -1288,20 +1381,53 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
 
                         if show_wf and roi_stack is not None:
                             roi_t = torch.from_numpy(roi_stack).to(device=device, dtype=torch.float16, non_blocking=True).permute(0, 3, 1, 2)
-                            med = F.interpolate(
-                                F.interpolate(roi_t, size=(roi_sh, roi_sw), mode="bilinear", align_corners=False),
-                                size=(rh, w), mode="bilinear", align_corners=False,
-                            )
-                            wide = F.interpolate(
-                                F.interpolate(med, size=(roi_th, roi_tw), mode="bilinear", align_corners=False),
-                                size=(rh, w), mode="bilinear", align_corners=False,
-                            )
-                            out_t[:, :, ry0:ry1, :] = (
-                                out_t[:, :, ry0:ry1, :]
-                                + roi_t * (0.90 * opacity)
-                                + med * (0.58 * opacity)
-                                + wide * (0.72 * opacity)
-                            )
+                            if anim_mode == "timeline":
+                                # Two-pass Timeline bloom: crisp 24% frosted silhouette right of playhead,
+                                # blazing 100% neon + 2-stage bloom + subtle leading edge left of playhead!
+                                x_cols = torch.arange(w, device=device, dtype=torch.float32).view(1, 1, 1, w)
+                                ph_xs = torch.tensor(
+                                    [max(0.0, min(float(w), plan["x_start"] + (fi / max(1, total_frames - 1)) * plan["span_w"])) for fi in frame_ids],
+                                    device=device, dtype=torch.float32
+                                ).view(cur_b, 1, 1, 1)
+                                played_mask = (x_cols < ph_xs).to(torch.float16)
+                                unplayed_mask = 1.0 - played_mask
+
+                                played_t = roi_t * played_mask
+                                edge_w = max(8.0, float(plan["span_w"]) * 0.025)
+                                edge_ramp = (torch.clamp((x_cols - (ph_xs - edge_w)) / edge_w, 0.0, 1.0) * 0.85).to(torch.float16) * played_mask
+                                pix_on = (played_t.amax(dim=1, keepdim=True) > 12.0).to(torch.float16)
+                                played_t = played_t + (255.0 - played_t) * edge_ramp * pix_on
+
+                                med = F.interpolate(
+                                    F.interpolate(played_t, size=(roi_sh, roi_sw), mode="bilinear", align_corners=False),
+                                    size=(rh, w), mode="bilinear", align_corners=False,
+                                )
+                                wide = F.interpolate(
+                                    F.interpolate(med, size=(roi_th, roi_tw), mode="bilinear", align_corners=False),
+                                    size=(rh, w), mode="bilinear", align_corners=False,
+                                )
+                                out_t[:, :, ry0:ry1, :] = (
+                                    out_t[:, :, ry0:ry1, :]
+                                    + roi_t * unplayed_mask * (0.24 * opacity)
+                                    + played_t * (0.92 * opacity)
+                                    + med * (0.62 * opacity)
+                                    + wide * (0.88 * opacity)
+                                )
+                            else:
+                                med = F.interpolate(
+                                    F.interpolate(roi_t, size=(roi_sh, roi_sw), mode="bilinear", align_corners=False),
+                                    size=(rh, w), mode="bilinear", align_corners=False,
+                                )
+                                wide = F.interpolate(
+                                    F.interpolate(med, size=(roi_th, roi_tw), mode="bilinear", align_corners=False),
+                                    size=(rh, w), mode="bilinear", align_corners=False,
+                                )
+                                out_t[:, :, ry0:ry1, :] = (
+                                    out_t[:, :, ry0:ry1, :]
+                                    + roi_t * (0.90 * opacity)
+                                    + med * (0.58 * opacity)
+                                    + wide * (0.72 * opacity)
+                                )
 
                         # Direct GPU BGR -> NV12 (BT.601 TV range): cuts GPU->CPU & pipe I/O by 50% and eliminates CPU swscale!
                         out_t = torch.clamp(out_t, 0.0, 255.0)
@@ -1321,7 +1447,15 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                     def _cpu_one(k):
                         fi = frame_ids[k]
                         src_f = loop_frames[get_loop_idx(fi)] if n_loop > 0 else base_img
-                        return composite_frame_cpu(src_f, roi_stack[k] if roi_stack is not None else None, bass_env[fi], bass_intensity, plan)
+                        return composite_frame_cpu(
+                            src_f,
+                            roi_stack[k] if roi_stack is not None else None,
+                            bass_env[fi],
+                            bass_onset_flux[fi],
+                            bass_intensity,
+                            plan,
+                            fi / max(1, total_frames - 1),
+                        )
                     out_u8 = np.stack(list(pool.map(_cpu_one, range(cur_b))), axis=0)
 
                 writer_q.put(out_u8)
