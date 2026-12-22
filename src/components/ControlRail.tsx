@@ -26,7 +26,9 @@ import {
   FIT_MODES,
   FitMode,
   FpsOption,
+  MV_AESTHETIC_PRESETS,
   MediaInputType,
+  MvAestheticPreset,
   SUPPORTED_AUDIO_EXTENSIONS,
   SUPPORTED_IMAGE_EXTENSIONS,
   SUPPORTED_VIDEO_EXTENSIONS,
@@ -90,6 +92,7 @@ interface ControlRailProps {
   onChangeFps: (fps: FpsOption) => void;
   onChangeWaveformLayout: (next: WaveformLayoutConfig) => void;
   onResetWaveformLayout: () => void;
+  onApplyMvPreset?: (preset: MvAestheticPreset) => void;
   onOpenGoogleDrive?: () => void;
   children?: React.ReactNode;
 }
@@ -145,6 +148,7 @@ export const ControlRail = React.memo<ControlRailProps>(({
   onChangeFps,
   onChangeWaveformLayout,
   onResetWaveformLayout,
+  onApplyMvPreset,
   onOpenGoogleDrive,
   children,
 }) => {
@@ -748,12 +752,16 @@ export const ControlRail = React.memo<ControlRailProps>(({
                 className={`px-1.5 py-1.5 rounded-lg text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
                   active
                     ? 'metal-btn-active'
-                    : item.isDjSmooth
-                      ? 'metal-btn-3d border-slate-700/70'
-                      : 'metal-btn-3d'
+                    : item.isSilkyFlow
+                      ? 'metal-btn-3d border-sky-700/55'
+                      : item.isDjSmooth
+                        ? 'metal-btn-3d border-slate-700/70'
+                        : 'metal-btn-3d'
                 }`}
               >
-                <div className="text-[11px] font-semibold truncate">{item.label}</div>
+                <div className="text-[11px] font-semibold truncate">
+                  {item.isSilkyFlow ? `✦ ${item.label}` : item.label}
+                </div>
               </button>
             );
           })}
@@ -866,6 +874,38 @@ export const ControlRail = React.memo<ControlRailProps>(({
             })}
           </div>
         </div>
+
+        {/* 1-Click Silky MV Aesthetic Presets */}
+        {onApplyMvPreset && (
+          <div className="flex flex-col gap-1 pt-1">
+            <span className="text-[10px] font-bold tracking-wider text-engraved-sub">
+              ✦ พรีเซ็ต MV สายละมุน (1 คลิก จับคู่คลื่น+สี+ความนุ่มให้สวยจบ)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {MV_AESTHETIC_PRESETS.map((preset) => {
+                const isActive =
+                  showWaveform &&
+                  style === preset.style &&
+                  theme === preset.theme &&
+                  (waveformLayout.animationMode ?? 'spectrum') === preset.animationMode;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => onApplyMvPreset(preset)}
+                    aria-pressed={isActive}
+                    title={preset.description}
+                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
+                      isActive ? 'metal-btn-active' : 'metal-btn-3d'
+                    }`}
+                  >
+                    ✦ {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Preset Color Themes: Classic (4), Two-Tone (5), Gradient (5) */}
         <div className="flex flex-col gap-2 pt-1">
@@ -1184,6 +1224,72 @@ export const ControlRail = React.memo<ControlRailProps>(({
               >
                 ใส 0% (ซ่อน)
               </button>
+            </div>
+          </div>
+
+          {/* Liquid Smooth Flow Controls */}
+          <div className="col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-2 pt-2 mt-1 border-t border-slate-500/30">
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="wf-smoothness" className="text-engraved-sub font-semibold">
+                  ความนุ่มนวล
+                </label>
+                <span className="font-mono tabular-nums font-bold text-engraved">
+                  {Math.round((waveformLayout.smoothness ?? 0.55) * 100)}%
+                </span>
+              </div>
+              <input
+                id="wf-smoothness"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={waveformLayout.smoothness ?? 0.55}
+                onChange={(e) => updateLayout({ smoothness: parseFloat(e.target.value) })}
+                className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+              />
+            </div>
+
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="wf-trail" className="text-engraved-sub font-semibold">
+                  หางแสงพริ้ว
+                </label>
+                <span className="font-mono tabular-nums font-bold text-engraved">
+                  {Math.round((waveformLayout.trailAmount ?? 0.4) * 100)}%
+                </span>
+              </div>
+              <input
+                id="wf-trail"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={waveformLayout.trailAmount ?? 0.4}
+                onChange={(e) => updateLayout({ trailAmount: parseFloat(e.target.value) })}
+                className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+              />
+            </div>
+
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <label htmlFor="wf-glow" className="text-engraved-sub font-semibold">
+                  ความฟุ้งแสง
+                </label>
+                <span className="font-mono tabular-nums font-bold text-engraved">
+                  {Math.round((waveformLayout.glowIntensity ?? 1.0) * 100)}%
+                </span>
+              </div>
+              <input
+                id="wf-glow"
+                type="range"
+                min={0.2}
+                max={1.8}
+                step={0.05}
+                value={waveformLayout.glowIntensity ?? 1.0}
+                onChange={(e) => updateLayout({ glowIntensity: parseFloat(e.target.value) })}
+                className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+              />
             </div>
           </div>
         </div>

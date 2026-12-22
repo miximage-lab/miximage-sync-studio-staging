@@ -943,9 +943,18 @@ def prepare_waveform_plan(w, h, cfg):
     x_end = ax + span_w * 0.5
     sf = min(w, h) / 1080.0
     max_hh = wf_h * 0.175
+    smoothness = min(1.0, max(0.0, float(layout.get("smoothness", 0.55))))
+    trail_amount = min(1.0, max(0.0, float(layout.get("trailAmount", 0.4))))
+    glow_intensity = min(1.8, max(0.2, float(layout.get("glowIntensity", 1.0))))
+    smooth_bonus = int(round((smoothness - 0.35) * 6))
 
-    # Compute tight vertical ROI band with generous bloom margin so GPU glow stays local (~35-45% of frame)
-    pad_y = int(math.ceil(max_hh * 1.65 + 64 * sf))
+    # Compute tight vertical ROI band with generous bloom margin (expanded for orbital_silk_ring!)
+    if style == "orbital_silk_ring":
+        base_ry = min(w, h) * 0.24 * scale_y
+        max_disp = min(w, h) * 0.085 * ((scale_x + scale_y) * 0.5)
+        pad_y = int(math.ceil(base_ry + max_disp + 64 * sf))
+    else:
+        pad_y = int(math.ceil(max_hh * 1.65 + 64 * sf))
     roi_y0 = max(0, ((ay - pad_y) // 2) * 2)
     roi_y1 = min(h, ((ay + pad_y + 1) // 2) * 2)
     if roi_y1 - roi_y0 < 16:
@@ -980,6 +989,16 @@ def prepare_waveform_plan(w, h, cfg):
     return {
         "show": show,
         "opacity": opacity,
+        "smoothness": smoothness,
+        "smooth_bonus": smooth_bonus,
+        "trail_amount": trail_amount,
+        "glow_intensity": glow_intensity,
+        "scale_x": scale_x,
+        "scale_y": scale_y,
+        "ax": ax,
+        "c1": c1,
+        "c_mid": c_mid,
+        "c2": c2,
         "w": w,
         "h": h,
         "roi_y0": roi_y0,
@@ -1008,11 +1027,7 @@ def prepare_waveform_plan(w, h, cfg):
     }
 
 
-def draw_waveform_roi(spec_col, plan, time_sec):
-    roi = np.zeros((plan["roi_h"], plan["w"], 3), dtype=np.uint8)
-    if not plan["show"]:
-        return roi
-
+def _draw_waveform_pass(roi, spec_col, plan, time_sec):
     ay = plan["local_ay"]
     sf = plan["sf"]
     max_hh = plan["max_hh"]
@@ -1020,9 +1035,12 @@ def draw_waveform_roi(spec_col, plan, time_sec):
     pts = plan["pts"]
     xs = plan["xs"]
     colors = plan["colors"]
+    sb = plan.get("smooth_bonus", 0)
+    c1, c_mid, c2 = plan["c1"], plan["c_mid"], plan["c2"]
 
     if plan["is_bar"]:
-        prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=3 if style == "silk_aura" else 2)
+        sp = max(0, min(10, (3 if style == "silk_aura" else 2) + sb))
+        prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=sp)
         bar_w = plan["bar_w"]
         min_hh = int(round(3 * sf))
         if style in ("bars_3d", "dj_club_eq", "seismic_line"):
@@ -1059,8 +1077,125 @@ def draw_waveform_roi(spec_col, plan, time_sec):
                 if hh > 8:
                     hh3 = int(hh * 0.3)
                     cv2.line(roi, (cx, ay - hh3), (cx, ay + hh3), hcols[i], hi_w, cv2.LINE_AA)
+    elif style == "orbital_silk_ring":
+        n_ring = 96
+        sp = max(1, min(10, 6 + sb))
+        prof = build_profile_fast(spec_col, n_ring, plan["is_time_mode"], smooth_passes=sp)
+        base_rx = min(plan["w"], plan["h"]) * 0.24 * plan["scale_x"]
+        base_ry = min(plan["w"], plan["h"]) * 0.24 * plan["scale_y"]
+        max_disp = min(plan["w"], plan["h"]) * 0.085 * ((plan["scale_x"] + plan["scale_y"]) * 0.5)
+        ax = plan["ax"]
+        outer_p, mid_p, inner_p = [], [], []
+        for i in range(n_ring):
+            frac = i / float(n_ring)
+            ang = frac * math.pi * 2.0 - math.pi * 0.5
+            ca, sa = math.cos(ang), math.sin(ang)
+            mod = (0.85 + 0.15 * math.sin(frac * math.pi * 6.0 + time_sec * 4.5)) if plan["anim_mode"] == "recorder" else 1.0
+            d = float(prof[i]) * max_disp * mod
+            outer_p.append([int(round(ax + ca * (base_rx + d))), int(round(ay + sa * (base_ry + d)))])
+            mid_p.append([int(round(ax + ca * (base_rx + d * 0.35))), int(round(ay + sa * (base_ry + d * 0.35)))])
+            inner_p.append([int(round(ax + ca * max(8.0, base_rx - d * 0.55))), int(round(ay + sa * max(8.0, base_ry - d * 0.55)))])
+        cv2.polylines(roi, [np.array(inner_p, dtype=np.int32)], True, c2, max(1, int(round(2.4 * sf))), cv2.LINE_AA)
+        cv2.polylines(roi, [np.array(mid_p, dtype=np.int32)], True, lerp_bgr(c_mid, (255, 255, 255), 0.55), max(1, int(round(1.9 * sf))), cv2.LINE_AA)
+        for i in range(n_ring):
+            u = i / float(n_ring)
+            col = sample_color3_bgr(c1, c_mid, c2, u)
+            cv2.line(roi, tuple(outer_p[i]), tuple(outer_p[(i + 1) % n_ring]), col, max(2, int(round(4.0 * sf))), cv2.LINE_AA)
+    elif style == "silk_ribbon_flow":
+        sp_base = max(1, min(10, 5 + sb))
+        layer_defs = [
+            (1.0, 1.5, c1, 0.24, 2.8),
+            (0.82, 2.0, c_mid, 0.26, 2.3),
+            (0.62, 2.5, c2, 0.30, 1.9),
+            (0.42, 3.0, lerp_bgr(c1, (255, 255, 255), 0.55), 0.28, 1.5),
+        ]
+        u_vec = np.linspace(0.0, 1.0, pts, dtype=np.float32)
+        for l_idx, (l_scale, cycles, col, fill_a, lw) in enumerate(layer_defs):
+            prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=max(1, sp_base - (l_idx // 2)))
+            if plan["anim_mode"] == "recorder":
+                br = 0.78 + 0.22 * np.sin(((time_sec + u_vec * 2.6) / 2.6) * math.pi * 2.0 * cycles + l_idx * 0.9)
+            else:
+                br = 0.80 + 0.20 * np.cos(np.abs(u_vec - 0.5) * math.pi * 2.0 * cycles * 0.5 + l_idx * 0.6)
+            amps = np.maximum(int(round(2 * sf)), np.round(prof * max_hh * 1.1 * l_scale * br).astype(np.int32))
+            top_pts = [[xs[i], int(ay - amps[i])] for i in range(pts)]
+            bot_pts = [[xs[i], int(ay + amps[i])] for i in range(pts)]
+            poly = np.array(top_pts + bot_pts[::-1], dtype=np.int32)
+            fl = np.zeros_like(roi)
+            cv2.fillPoly(fl, [poly], col)
+            roi[:] = cv2.addWeighted(roi, 1.0, fl, fill_a, 0)
+            st_col = lerp_bgr(col, (255, 255, 255), 0.28)
+            th = max(1, int(round(lw * sf)))
+            cv2.polylines(roi, [np.array(top_pts, dtype=np.int32)], False, st_col, th, cv2.LINE_AA)
+            cv2.polylines(roi, [np.array(bot_pts, dtype=np.int32)], False, st_col, th, cv2.LINE_AA)
+        cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), (245, 250, 255), max(1, int(round(2.0 * sf))), cv2.LINE_AA)
+    elif style == "velvet_nebula":
+        lobes = 29
+        sp = max(2, min(10, 6 + sb))
+        prof = build_profile_fast(spec_col, lobes, plan["is_time_mode"], smooth_passes=sp)
+        layer = np.zeros_like(roi)
+        for i in range(lobes):
+            u = i / float(max(1, lobes - 1))
+            val = float(prof[i])
+            cx = int(round(plan["x_start"] + u * plan["span_w"]))
+            col = sample_color3_bgr(c1, c_mid, c2, u) if plan["is_time_mode"] else sample_color3_bgr(c2, c_mid, c1, 1.0 - abs(u - 0.5) * 2.0)
+            rad = max(8, int(round((plan["span_w"] / lobes) * (0.95 + val * 1.15))))
+            y_off = int(round(val * max_hh * 0.45))
+            c_soft = tuple(int(ch * (0.28 + val * 0.35)) for ch in col)
+            cv2.circle(layer, (cx, ay - y_off), rad, c_soft, -1, cv2.LINE_AA)
+            cv2.circle(layer, (cx, ay + int(y_off * 0.7)), max(6, int(rad * 0.8)), c_soft, -1, cv2.LINE_AA)
+        blurred = cv2.GaussianBlur(layer, (0, 0), max(3.0, 14.0 * sf))
+        roi[:] = cv2.add(roi, blurred)
+        cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), (245, 250, 255), max(1, int(round(2.2 * sf))), cv2.LINE_AA)
+    elif style == "liquid_pearls":
+        beads = 43
+        sp = max(1, min(10, 5 + sb))
+        prof = build_profile_fast(spec_col, beads, plan["is_time_mode"], smooth_passes=sp)
+        up_pts, dn_pts = [], []
+        for i in range(beads):
+            u = i / float(max(1, beads - 1))
+            cx = int(round(plan["x_start"] + u * plan["span_w"]))
+            carrier = (0.55 + 0.45 * math.sin(((time_sec + u * 2.6) / 2.6) * math.pi * 10.0)) if plan["anim_mode"] == "recorder" else (0.72 + 0.28 * math.cos(abs(u - 0.5) * math.pi * 5.0))
+            amp = max(int(round(2.5 * sf)), int(round(float(prof[i]) * max_hh * carrier)))
+            up_pts.append([cx, ay - amp])
+            dn_pts.append([cx, ay + amp])
+        cv2.polylines(roi, [np.array(up_pts, dtype=np.int32)], False, lerp_bgr(c_mid, (0, 0, 0), 0.45), max(1, int(round(1.8 * sf))), cv2.LINE_AA)
+        cv2.polylines(roi, [np.array(dn_pts, dtype=np.int32)], False, lerp_bgr(c_mid, (0, 0, 0), 0.45), max(1, int(round(1.8 * sf))), cv2.LINE_AA)
+        for i in range(beads):
+            u = i / float(max(1, beads - 1))
+            val = float(prof[i])
+            col = sample_color3_bgr(c1, c_mid, c2, u) if plan["is_time_mode"] else sample_color3_bgr(c2, c_mid, c1, 1.0 - abs(u - 0.5) * 2.0)
+            r = max(2, int(round((2.2 + val * 5.2) * sf)))
+            for pt in (up_pts[i], dn_pts[i]):
+                cv2.circle(roi, (pt[0], pt[1]), r, lerp_bgr(col, (255, 255, 255), 0.35), -1, cv2.LINE_AA)
+                cv2.circle(roi, (pt[0], pt[1]), max(1, int(r * 0.38)), (255, 255, 255), -1, cv2.LINE_AA)
+    elif style in ("liquid_glass_wave", "cinematic_horizon"):
+        sp = max(2, min(10, 7 + sb))
+        prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=sp)
+        u_vec = np.linspace(0.0, 1.0, pts, dtype=np.float32)
+        if style == "liquid_glass_wave" and plan["anim_mode"] == "recorder":
+            prof = prof * (0.84 + 0.16 * np.sin(((time_sec + u_vec * 2.6) / 2.6) * math.pi * 6.0))
+        bot_ratio = 0.50 if style == "liquid_glass_wave" else 0.62
+        amps = np.maximum(int(round(2 * sf)), np.round(prof * max_hh * 1.12).astype(np.int32))
+        top_pts = [[xs[i], int(ay - amps[i])] for i in range(pts)]
+        bot_pts = [[xs[i], int(ay + int(round(amps[i] * bot_ratio)))] for i in range(pts)]
+        poly = np.array(top_pts + bot_pts[::-1], dtype=np.int32)
+        fl = np.zeros_like(roi)
+        cv2.fillPoly(fl, [poly], lerp_bgr(c1, c_mid, 0.45))
+        roi[:] = cv2.addWeighted(roi, 1.0, fl, 0.40 if style == "liquid_glass_wave" else 0.32, 0)
+        if style == "cinematic_horizon":
+            for i in range(2, pts - 2, 4):
+                if prof[i] < 0.25:
+                    continue
+                fh = int(round(float(prof[i]) * max_hh * 1.18))
+                cv2.line(roi, (xs[i], ay - fh), (xs[i], ay + int(fh * 0.72)), lerp_bgr(colors[i], (255, 255, 255), 0.35), max(1, int(round(1.8 * sf))), cv2.LINE_AA)
+        for i in range(pts - 1):
+            cv2.line(roi, tuple(top_pts[i]), tuple(top_pts[i + 1]), colors[i], max(2, int(round((4.0 if style == "liquid_glass_wave" else 2.5) * sf))), cv2.LINE_AA)
+        if style == "liquid_glass_wave":
+            cv2.polylines(roi, [np.array(top_pts, dtype=np.int32)], False, (255, 255, 255), max(1, int(round(1.7 * sf))), cv2.LINE_AA)
+        cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), (255, 255, 255), max(1, int(round((1.5 if style == "liquid_glass_wave" else 3.4) * sf))), cv2.LINE_AA)
     elif plan["is_osc_time"]:
-        prof = build_profile_fast(spec_col, pts, True, smooth_passes=2)
+        sp = max(0, min(10, 2 + sb))
+        prof = build_profile_fast(spec_col, pts, True, smooth_passes=sp)
         cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), plan["axis_col"], max(1, int(round(1.5 * sf))), cv2.LINE_AA)
         u_vec = np.linspace(0.0, 1.0, pts, dtype=np.float32)
         if plan["anim_mode"] == "recorder":
@@ -1072,7 +1207,8 @@ def draw_waveform_roi(spec_col, plan, time_sec):
         for i in range(pts - 1):
             cv2.line(roi, (xs[i], int(ys[i])), (xs[i + 1], int(ys[i + 1])), colors[i], thick, cv2.LINE_AA)
     else:
-        prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=4)
+        sp = max(1, min(10, 4 + sb))
+        prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=sp)
         bot_ratio = 0.55 if style == "dj_pulse_horizon" else 1.0
         min_amp = max(2, int(round(2 * sf)))
         amps = np.maximum(min_amp, np.round(prof * max_hh).astype(np.int32))
@@ -1090,6 +1226,23 @@ def draw_waveform_roi(spec_col, plan, time_sec):
             cv2.line(roi, (xs[i], int(bot_ys[i])), (xs[i + 1], int(bot_ys[i + 1])), colors[i], t_bot, cv2.LINE_AA)
         cv2.line(roi, (int(plan["x_start"]), ay), (int(plan["x_end"]), ay), (245, 250, 255), max(1, int(round(2.0 * sf))), cv2.LINE_AA)
 
+
+def draw_waveform_roi(spec_col, plan, time_sec, trail_specs=None):
+    roi = np.zeros((plan["roi_h"], plan["w"], 3), dtype=np.uint8)
+    if not plan["show"]:
+        return roi
+
+    trail_amt = plan.get("trail_amount", 0.4)
+    if trail_amt > 0.02 and trail_specs:
+        for t_spec, t_sec, base_a in trail_specs:
+            a = min(0.45, max(0.0, float(base_a) * float(trail_amt)))
+            if a <= 0.015:
+                continue
+            tr_buf = np.zeros_like(roi)
+            _draw_waveform_pass(tr_buf, t_spec, plan, t_sec)
+            roi = cv2.addWeighted(roi, 1.0, tr_buf, a, 0)
+
+    _draw_waveform_pass(roi, spec_col, plan, time_sec)
     return roi
 
 
@@ -1134,19 +1287,21 @@ def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, pl
         tw, th = max(16, w // 10), max(8, rh // 10)
         med = cv2.resize(cv2.resize(played_roi, (sw, sh), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
         wide = cv2.resize(cv2.resize(med, (tw, th), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
-        glow = cv2.addWeighted(played_roi, 0.92 * opacity, med, 0.62 * opacity, 0)
-        glow = cv2.addWeighted(glow, 1.0, wide, 0.88 * opacity, 0)
+        glow_mult = plan.get("glow_intensity", 1.0)
+        glow = cv2.addWeighted(played_roi, min(1.0, 0.92 * opacity), med, min(1.0, 0.62 * opacity * glow_mult), 0)
+        glow = cv2.addWeighted(glow, 1.0, wide, min(1.0, 0.88 * opacity * glow_mult), 0)
         if ph_x < w:
             glow[:, ph_x:] = np.clip(glow[:, ph_x:].astype(np.uint16) + (roi[:, ph_x:].astype(np.uint16) * int(round(62 * opacity)) >> 8), 0, 255).astype(np.uint8)
         frame[ry0:ry1] = cv2.add(frame[ry0:ry1], glow)
         return frame
 
+    glow_mult = plan.get("glow_intensity", 1.0)
     sw, sh = max(32, w // 4), max(16, rh // 4)
     tw, th = max(16, w // 10), max(8, rh // 10)
     med = cv2.resize(cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
     wide = cv2.resize(cv2.resize(med, (tw, th), interpolation=cv2.INTER_LINEAR), (w, rh), interpolation=cv2.INTER_LINEAR)
-    glow = cv2.addWeighted(roi, 0.90 * opacity, med, 0.58 * opacity, 0)
-    glow = cv2.addWeighted(glow, 1.0, wide, 0.72 * opacity, 0)
+    glow = cv2.addWeighted(roi, min(1.0, 0.92 * opacity), med, min(1.0, 0.62 * opacity * glow_mult), 0)
+    glow = cv2.addWeighted(glow, 1.0, wide, min(1.0, 0.88 * opacity * glow_mult), 0)
     frame[ry0:ry1] = cv2.add(frame[ry0:ry1], glow)
     return frame
 
@@ -1318,7 +1473,11 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
         roi_sw, roi_sh = max(64, w // 4), max(16, rh // 4)
         roi_tw, roi_th = max(32, w // 10), max(8, rh // 10)
         opacity = plan["opacity"]
+        glow_mult = plan.get("glow_intensity", 1.0)
+        trail_amt = plan.get("trail_amount", 0.4)
         show_wf = plan["show"]
+        lag_far_f = max(1, int(round(0.066 * fps)))
+        lag_near_f = max(1, int(round(0.033 * fps)))
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             for b_start in range(0, total_frames, batch_size):
@@ -1335,12 +1494,20 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 cur_b = b_end - b_start
                 frame_ids = list(range(b_start, b_end))
 
-                # Step 1: Multi-thread ROI waveform rendering (GIL-free OpenCV across CPU cores)
+                # Step 1: Multi-thread ROI waveform rendering with deterministic ghost trails
                 if show_wf:
-                    rois = list(pool.map(
-                        lambda fi: draw_waveform_roi(get_spec_col(fi), plan, fi / max(1, fps)),
-                        frame_ids,
-                    ))
+                    def _render_roi_one(fi):
+                        ts = None
+                        if trail_amt > 0.02:
+                            fi_far = max(0, fi - lag_far_f)
+                            fi_near = max(0, fi - lag_near_f)
+                            ts = [
+                                (get_spec_col(fi_far), fi_far / max(1, fps), 0.16),
+                                (get_spec_col(fi_near), fi_near / max(1, fps), 0.30),
+                            ]
+                        return draw_waveform_roi(get_spec_col(fi), plan, fi / max(1, fps), trail_specs=ts)
+
+                    rois = list(pool.map(_render_roi_one, frame_ids))
                     roi_stack = np.stack(rois, axis=0)
                 else:
                     roi_stack = None
@@ -1409,9 +1576,9 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                                 out_t[:, :, ry0:ry1, :] = (
                                     out_t[:, :, ry0:ry1, :]
                                     + roi_t * unplayed_mask * (0.24 * opacity)
-                                    + played_t * (0.92 * opacity)
-                                    + med * (0.62 * opacity)
-                                    + wide * (0.88 * opacity)
+                                    + played_t * min(1.0, 0.92 * opacity)
+                                    + med * min(1.0, 0.62 * opacity * glow_mult)
+                                    + wide * min(1.0, 0.88 * opacity * glow_mult)
                                 )
                             else:
                                 med = F.interpolate(
@@ -1424,9 +1591,9 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                                 )
                                 out_t[:, :, ry0:ry1, :] = (
                                     out_t[:, :, ry0:ry1, :]
-                                    + roi_t * (0.90 * opacity)
-                                    + med * (0.58 * opacity)
-                                    + wide * (0.72 * opacity)
+                                    + roi_t * min(1.0, 0.92 * opacity)
+                                    + med * min(1.0, 0.62 * opacity * glow_mult)
+                                    + wide * min(1.0, 0.88 * opacity * glow_mult)
                                 )
 
                         # Direct GPU BGR -> NV12 (BT.601 TV range): cuts GPU->CPU & pipe I/O by 50% and eliminates CPU swscale!

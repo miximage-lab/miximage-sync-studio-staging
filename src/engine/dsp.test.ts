@@ -15,6 +15,7 @@ import {
   SUPPORTED_AUDIO_EXTENSIONS,
   SUPPORTED_IMAGE_EXTENSIONS,
   SUPPORTED_VIDEO_EXTENSIONS,
+  MV_AESTHETIC_PRESETS,
   WAVEFORM_STYLES,
   clampWaveformLayout,
   formatTime,
@@ -52,14 +53,34 @@ test('ASPECT_RATIOS defines all 7 required 1080p Full HD ratios', () => {
   assert.equal(ASPECT_RATIOS['3:2'].height, 1080);
 });
 
-test('WAVEFORM_STYLES defines 20 styles (incl. 5 DJ smooth) and COLOR_THEMES defines 4 classic + 5 two-tone + 5 gradient presets', () => {
-  assert.equal(WAVEFORM_STYLES.length, 20);
+test('WAVEFORM_STYLES defines 26 styles (incl. 5 DJ smooth + 6 Silky Flow) and COLOR_THEMES defines 4 classic + 5 two-tone + 5 gradient presets', () => {
+  assert.equal(WAVEFORM_STYLES.length, 26);
   const djStyles = WAVEFORM_STYLES.filter((s) => s.isDjSmooth);
   assert.equal(djStyles.length, 5);
   assert.deepEqual(
     djStyles.map((s) => s.key),
     ['dj_dual_deck', 'dj_club_eq', 'dj_liquid_plasma', 'dj_pulse_horizon', 'dj_vinyl_arc']
   );
+
+  const silkyStyles = WAVEFORM_STYLES.filter((s) => s.isSilkyFlow);
+  assert.equal(silkyStyles.length, 6);
+  assert.deepEqual(
+    silkyStyles.map((s) => s.key),
+    [
+      'silk_ribbon_flow',
+      'liquid_glass_wave',
+      'velvet_nebula',
+      'liquid_pearls',
+      'cinematic_horizon',
+      'orbital_silk_ring',
+    ]
+  );
+
+  assert.equal(MV_AESTHETIC_PRESETS.length, 5);
+  for (const p of MV_AESTHETIC_PRESETS) {
+    assert.ok(WAVEFORM_STYLES.some((s) => s.key === p.style), `Preset ${p.key} references unknown style ${p.style}`);
+    assert.ok(p.theme in COLOR_THEMES, `Preset ${p.key} references unknown theme ${p.theme}`);
+  }
 
   assert.deepEqual(
     BASS_INTENSITY_PRESETS.map((p) => p.value),
@@ -108,10 +129,16 @@ test('WaveformLayoutConfig defaults and clamping enforce valid ranges', () => {
     scaleY: 3.5,
     opacity: 0.8,
     animationMode: 'recorder',
+    smoothness: 1.5,
+    trailAmount: -0.5,
+    glowIntensity: 3.0,
   });
   assert.equal(independent.scaleX, 0.3);
   assert.equal(independent.scaleY, 2.5);
   assert.equal(independent.animationMode, 'recorder');
+  assert.equal(independent.smoothness, 1.0);
+  assert.equal(independent.trailAmount, 0.0);
+  assert.equal(independent.glowIntensity, 1.8);
 });
 
 test('sampleDspAtTime supports spectrum, recorder, and timeline animation modes', () => {
@@ -354,7 +381,7 @@ test('Supported extensions restrict uploads to image and audio only (no video) a
   assert.equal(formatTime(3665), '61:05');
 });
 
-test('renderStudioFrame executes without errors across all 20 styles (including 5 DJ smooth)', () => {
+test('renderStudioFrame executes without errors across all 26 styles (incl. 5 DJ smooth + 6 Silky Flow) with trails', () => {
   const createMockCanvas = () => {
     const ctx = {
       save: () => {},
@@ -403,6 +430,10 @@ test('renderStudioFrame executes without errors across all 20 styles (including 
     workCanvas: createMockCanvas(),
   };
   const specCol = new Float32Array(64).fill(0.5);
+  const trailSpecs = [
+    { spec: new Float32Array(64).fill(0.38), timeSec: 2.434, alpha: 0.16 },
+    { spec: new Float32Array(64).fill(0.44), timeSec: 2.467, alpha: 0.30 },
+  ];
 
   for (const animMode of ['spectrum', 'recorder', 'timeline'] as const) {
     for (const style of WAVEFORM_STYLES) {
@@ -416,12 +447,21 @@ test('renderStudioFrame executes without errors across all 20 styles (including 
           'cyberpunk',
           1.0,
           12,
-          { ...getDefaultWaveformLayout(style.key), scaleX: 1.55, scaleY: 0.7, animationMode: animMode },
+          {
+            ...getDefaultWaveformLayout(style.key),
+            scaleX: 1.55,
+            scaleY: 0.7,
+            animationMode: animMode,
+            smoothness: 0.8,
+            trailAmount: 0.65,
+            glowIntensity: 1.35,
+          },
           0.5,
           undefined,
           true,
           0.45,
-          2.5
+          2.5,
+          trailSpecs
         );
       }, `renderStudioFrame threw on style ${style.key} in mode ${animMode}`);
     }

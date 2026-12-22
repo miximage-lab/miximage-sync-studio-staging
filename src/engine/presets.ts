@@ -19,7 +19,13 @@ export type WaveformStyle =
   | 'dj_club_eq'
   | 'dj_liquid_plasma'
   | 'dj_pulse_horizon'
-  | 'dj_vinyl_arc';
+  | 'dj_vinyl_arc'
+  | 'silk_ribbon_flow'
+  | 'liquid_glass_wave'
+  | 'velvet_nebula'
+  | 'liquid_pearls'
+  | 'cinematic_horizon'
+  | 'orbital_silk_ring';
 
 export type ColorThemeCategory = 'classic' | 'twotone' | 'gradient';
 
@@ -80,6 +86,9 @@ export interface WaveformLayoutConfig {
   scaleY?: number; // independent height multiplier 0.30 .. 2.50 (1.00 = default)
   opacity: number; // 0.00 .. 1.00 (1.00 = opaque)
   animationMode?: WaveformAnimationMode; // 'spectrum' | 'timeline' | 'recorder'
+  smoothness?: number; // 0.00 (crisp EDM) .. 1.00 (silky R&B / Lo-Fi)
+  trailAmount?: number; // 0.00 (off) .. 1.00 (lush deterministic afterimage trail)
+  glowIntensity?: number; // 0.20 .. 1.80 (neon pyramid bloom strength)
 }
 
 export function getDefaultWaveformLayout(_style?: WaveformStyle): WaveformLayoutConfig {
@@ -91,6 +100,9 @@ export function getDefaultWaveformLayout(_style?: WaveformStyle): WaveformLayout
     scaleY: 1.0,
     opacity: 1.0,
     animationMode: 'spectrum',
+    smoothness: 0.55,
+    trailAmount: 0.4,
+    glowIntensity: 1.0,
   };
 }
 
@@ -104,6 +116,9 @@ export function clampWaveformLayout(config: WaveformLayoutConfig): WaveformLayou
     config.animationMode === 'timeline' || config.animationMode === 'recorder'
       ? config.animationMode
       : 'spectrum';
+  const rawSmooth = config.smoothness ?? 0.55;
+  const rawTrail = config.trailAmount ?? 0.4;
+  const rawGlow = config.glowIntensity ?? 1.0;
   return {
     posX: Math.min(0.9, Math.max(0.1, Number(config.posX.toFixed(3)))),
     posY: Math.min(0.9, Math.max(0.1, Number(config.posY.toFixed(3)))),
@@ -112,8 +127,87 @@ export function clampWaveformLayout(config: WaveformLayoutConfig): WaveformLayou
     scaleY: clampedScaleY,
     opacity: Math.min(1.0, Math.max(0.0, Number(config.opacity.toFixed(2)))),
     animationMode: validMode,
+    smoothness: Math.min(1.0, Math.max(0.0, Number(rawSmooth.toFixed(2)))),
+    trailAmount: Math.min(1.0, Math.max(0.0, Number(rawTrail.toFixed(2)))),
+    glowIntensity: Math.min(1.8, Math.max(0.2, Number(rawGlow.toFixed(2)))),
   };
 }
+
+export interface MvAestheticPreset {
+  key: string;
+  label: string;
+  description: string;
+  style: WaveformStyle;
+  theme: ColorThemeKey;
+  animationMode: WaveformAnimationMode;
+  smoothness: number;
+  trailAmount: number;
+  glowIntensity: number;
+  bassIntensity: number;
+}
+
+export const MV_AESTHETIC_PRESETS: MvAestheticPreset[] = [
+  {
+    key: 'lofi_velvet',
+    label: 'Lo-Fi Velvet',
+    description: 'คลื่นแก้วเหลว + Aurora Dream ไหลละมุนสบายตา',
+    style: 'liquid_glass_wave',
+    theme: 'gr_aurora_dream',
+    animationMode: 'recorder',
+    smoothness: 0.8,
+    trailAmount: 0.55,
+    glowIntensity: 1.15,
+    bassIntensity: 0.35,
+  },
+  {
+    key: 'midnight_rnb',
+    label: 'Midnight R&B',
+    description: 'ริบบิ้นไหมไหล 4 ชั้น + Midnight Velvet หางแสงพริ้ว',
+    style: 'silk_ribbon_flow',
+    theme: 'gr_midnight_velvet',
+    animationMode: 'spectrum',
+    smoothness: 0.72,
+    trailAmount: 0.65,
+    glowIntensity: 1.25,
+    bassIntensity: 0.55,
+  },
+  {
+    key: 'cinema_gold',
+    label: 'Cinema Gold',
+    description: 'เส้นขอบฟ้าซินีม่า + Gold Fire แสงวิ่งไทม์ไลน์หรูหรา',
+    style: 'cinematic_horizon',
+    theme: 'gold_fire',
+    animationMode: 'timeline',
+    smoothness: 0.6,
+    trailAmount: 0.4,
+    glowIntensity: 1.1,
+    bassIntensity: 0.45,
+  },
+  {
+    key: 'aurora_pop',
+    label: 'Aurora Pop',
+    description: 'สร้อยมุกคลื่นไหล + Tropical Prism สดใสพริ้วไหว',
+    style: 'liquid_pearls',
+    theme: 'gr_tropical_prism',
+    animationMode: 'recorder',
+    smoothness: 0.55,
+    trailAmount: 0.5,
+    glowIntensity: 1.2,
+    bassIntensity: 0.75,
+  },
+  {
+    key: 'club_orbit',
+    label: 'Club Orbit',
+    description: 'วงแหวนคลื่นไหม + Cyberpunk ครอบโลโก้กลางภาพ',
+    style: 'orbital_silk_ring',
+    theme: 'cyberpunk',
+    animationMode: 'spectrum',
+    smoothness: 0.45,
+    trailAmount: 0.45,
+    glowIntensity: 1.45,
+    bassIntensity: 1.0,
+  },
+];
 
 export interface AspectRatioSpec {
   key: AspectRatioKey;
@@ -401,6 +495,7 @@ export const WAVEFORM_STYLES: Array<{
   label: string;
   description: string;
   isDjSmooth?: boolean;
+  isSilkyFlow?: boolean;
 }> = [
   {
     key: 'bars_3d',
@@ -507,6 +602,43 @@ export const WAVEFORM_STYLES: Array<{
     label: 'DJ ริบบิ้นโค้งนุ่ม',
     description: 'ซุ้มริบบิ้นโค้ง 3 ชั้นสมมาตรซ้าย-ขวาพร้อมเม็ดแสงนำจังหวะเรียงคู่สมดุล',
     isDjSmooth: true,
+  },
+  // 6 New Silky Flow Waveforms
+  {
+    key: 'silk_ribbon_flow',
+    label: 'ริบบิ้นไหมไหล',
+    description: 'เส้นไหมโปร่งแสง 4 ชั้นซ้อนไล่เฉดแสงเหนือพร้อมหางแสงไหลพริ้วละมุน',
+    isSilkyFlow: true,
+  },
+  {
+    key: 'liquid_glass_wave',
+    label: 'คลื่นแก้วเหลว',
+    description: 'ทรงคลื่นโค้งใสแบบ Liquid Glass เคลือบขอบแสงขาวบางและเงาละลายนุ่ม',
+    isSilkyFlow: true,
+  },
+  {
+    key: 'velvet_nebula',
+    label: 'หมอกแสงเนบิวลา',
+    description: 'กลุ่มหมอกแสงฟุ้งไร้ขอบแข็ง หายใจขยาย-หดละมุนตามเสียงร้องและคอร์ด',
+    isSilkyFlow: true,
+  },
+  {
+    key: 'liquid_pearls',
+    label: 'สร้อยมุกคลื่นไหล',
+    description: 'เม็ดแสงกลมเรืองแสงไล่ขนาดร้อยเรียงบนเส้นคลื่นโค้งพริ้วไหว',
+    isSilkyFlow: true,
+  },
+  {
+    key: 'cinematic_horizon',
+    label: 'เส้นขอบฟ้าซินีม่า',
+    description: 'เส้นแสงบางเฉียบสไตล์หนังโรง แผ่ลำแสง Anamorphic ขึ้น-ลงสุดหรู',
+    isSilkyFlow: true,
+  },
+  {
+    key: 'orbital_silk_ring',
+    label: 'วงแหวนคลื่นไหม',
+    description: 'วงแหวนคลื่นไหมสมมาตรสองชั้น วางครอบโลโก้หรือหน้าปกได้ลงตัว',
+    isSilkyFlow: true,
   },
 ];
 

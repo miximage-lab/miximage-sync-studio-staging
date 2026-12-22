@@ -85,6 +85,12 @@ ALL_WAVEFORM_STYLES = [
     "dj_liquid_plasma",
     "dj_pulse_horizon",
     "dj_vinyl_arc",
+    "silk_ribbon_flow",
+    "liquid_glass_wave",
+    "velvet_nebula",
+    "liquid_pearls",
+    "cinematic_horizon",
+    "orbital_silk_ring",
 ]
 
 
@@ -473,6 +479,12 @@ on:
           - 'dj_liquid_plasma'
           - 'dj_pulse_horizon'
           - 'dj_vinyl_arc'
+          - 'silk_ribbon_flow'
+          - 'liquid_glass_wave'
+          - 'velvet_nebula'
+          - 'liquid_pearls'
+          - 'cinematic_horizon'
+          - 'orbital_silk_ring'
       color_theme:
         description: '3. เลือกโทนสีคลื่นเสียง'
         required: true

@@ -55,6 +55,14 @@ test('generateColabServerPython includes async job endpoints and NVENC -> libx26
   assert.ok(py.includes('torch.inference_mode()'));
   assert.ok(py.includes('"nv12"'));
   assert.ok(py.includes('h264_nvenc'));
+  assert.ok(py.includes('silk_ribbon_flow'));
+  assert.ok(py.includes('liquid_glass_wave'));
+  assert.ok(py.includes('velvet_nebula'));
+  assert.ok(py.includes('liquid_pearls'));
+  assert.ok(py.includes('cinematic_horizon'));
+  assert.ok(py.includes('orbital_silk_ring'));
+  assert.ok(py.includes('trail_amount'));
+  assert.ok(py.includes('glow_intensity'));
   assert.ok(py.includes('libx264'));
   assert.ok(py.includes('CORSMiddleware'));
   assert.ok(py.includes('allow_origins=["*"]'));

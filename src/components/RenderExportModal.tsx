@@ -706,7 +706,10 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       if (!renderCtx) throw new Error('สร้าง Canvas สำหรับเรนเดอร์ไม่สำเร็จ');
 
       const specCol = new Float32Array(64);
+      const specTrailFar = new Float32Array(64);
+      const specTrailNear = new Float32Array(64);
       const animMode = waveformLayout.animationMode ?? 'spectrum';
+      const trailAmt = waveformLayout.trailAmount ?? 0.4;
       const renderFrameAt = (sec: number) => {
         const songPos = clampedStartTime + sec;
         const audioSec =
@@ -719,6 +722,19 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
           clampedStartTime,
           durationSec
         );
+
+        let trailSpecs;
+        if (showWaveform && trailAmt > 0.02) {
+          const tFar = Math.max(0, audioSec - 0.066);
+          const tNear = Math.max(0, audioSec - 0.033);
+          sampleDspAtTime(dsp, tFar, specTrailFar, animMode, clampedStartTime, durationSec);
+          sampleDspAtTime(dsp, tNear, specTrailNear, animMode, clampedStartTime, durationSec);
+          trailSpecs = [
+            { spec: specTrailFar, timeSec: tFar, alpha: 0.16 },
+            { spec: specTrailNear, timeSec: tNear, alpha: 0.30 },
+          ];
+        }
+
         renderStudioFrame(
           renderCtx,
           surface,
@@ -733,7 +749,8 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
           colorMix,
           showWaveform,
           progress,
-          audioSec
+          audioSec,
+          trailSpecs
         );
       };
       const drawFrameAt = (sec: number): void | Promise<void> => {

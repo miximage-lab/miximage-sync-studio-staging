@@ -22,11 +22,13 @@ import {
   FitMode,
   FpsOption,
   MediaInputType,
+  MvAestheticPreset,
   VideoAudioMode,
   VideoLoopMode,
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
+  clampWaveformLayout,
   getDefaultWaveformLayout,
   getThemeColorMix,
   resolveAudioTrimRange,
@@ -547,6 +549,26 @@ function StudioWorkspace() {
         playStateRef.current.durationSec
       );
 
+      const trailAmt = wfLayout.trailAmount ?? 0.4;
+      const trailSpecs =
+        isWfVisible && trailAmt > 0.02
+          ? [0.066, 0.033].map((lag, idx) => {
+              const tSpec = new Float32Array(64);
+              const tTime = isDemoAudio
+                ? (songPos - lag + (dsp.durationSec || 16) * 4) % (dsp.durationSec || 16)
+                : Math.max(0, audioTime - lag);
+              sampleDspAtTime(
+                dsp,
+                tTime,
+                tSpec,
+                animMode,
+                startTimeRef.current,
+                playStateRef.current.durationSec
+              );
+              return { spec: tSpec, timeSec: tTime, alpha: idx === 0 ? 0.16 : 0.30 };
+            })
+          : undefined;
+
       renderStudioFrame(
         ctx,
         surface,
@@ -561,7 +583,8 @@ function StudioWorkspace() {
         cMix,
         isWfVisible,
         progress,
-        audioTime
+        audioTime,
+        trailSpecs
       );
       return { bassVal, onsetFlux };
     },
@@ -1071,6 +1094,23 @@ function StudioWorkspace() {
     setWaveformLayout(next);
   }, []);
 
+  const handleApplyMvPreset = useCallback((preset: MvAestheticPreset) => {
+    setShowWaveform(true);
+    setStyle(preset.style);
+    setTheme(preset.theme);
+    setColorMix(getThemeColorMix(preset.theme));
+    setBassIntensity(preset.bassIntensity);
+    setWaveformLayout((prev) =>
+      clampWaveformLayout({
+        ...prev,
+        animationMode: preset.animationMode,
+        smoothness: preset.smoothness,
+        trailAmount: preset.trailAmount,
+        glowIntensity: preset.glowIntensity,
+      })
+    );
+  }, []);
+
   const handleResetWaveformLayout = useCallback(() => {
     hasCustomPosRef.current = false;
     setWaveformLayout((prev) => ({
@@ -1228,6 +1268,7 @@ function StudioWorkspace() {
                 onChangeFps={setFps}
                 onChangeWaveformLayout={handleChangeWaveformLayout}
                 onResetWaveformLayout={handleResetWaveformLayout}
+                onApplyMvPreset={handleApplyMvPreset}
                 onOpenGoogleDrive={handleOpenGoogleDrive}
               />
             </div>

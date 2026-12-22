@@ -228,20 +228,55 @@ function sampleMusicalSpec(
   return sampleSpec(specCol, symBandPos);
 }
 
+/**
+ * Converts a polyline into a silky C1-continuous Catmull-Rom Cubic Bezier curve.
+ * Eliminates sharp corners on peaks and valleys across every ribbon, silk, and glass waveform.
+ */
+export function drawCatmullRomCurve(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<readonly [number, number] | [number, number, ...number[]]>,
+  closed = false,
+  tension = 0.5
+): void {
+  const n = pts.length;
+  if (n === 0) return;
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  if (n === 1) return;
+  if (n === 2) {
+    ctx.lineTo(pts[1][0], pts[1][1]);
+    if (closed) ctx.closePath();
+    return;
+  }
+
+  const k = tension / 3;
+  const segCount = closed ? n : n - 1;
+  for (let i = 0; i < segCount; i++) {
+    const p0 = pts[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+    const p3 = pts[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
+
+    const cp1x = p1[0] + (p2[0] - p0[0]) * k;
+    const cp1y = p1[1] + (p2[1] - p0[1]) * k;
+    const cp2x = p2[0] - (p3[0] - p1[0]) * k;
+    const cp2y = p2[1] - (p3[1] - p1[1]) * k;
+
+    if (typeof ctx.bezierCurveTo === 'function') {
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]);
+    } else {
+      ctx.quadraticCurveTo(p1[0], p1[1], (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5);
+    }
+  }
+  if (closed) {
+    ctx.closePath();
+  }
+}
+
 function drawSmoothCurve(
   ctx: CanvasRenderingContext2D,
   pts: ReadonlyArray<readonly [number, number] | [number, number, ...number[]]>
 ): void {
-  if (pts.length === 0) return;
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  if (pts.length === 1) return;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
-    const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
-    ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
-  }
-  const last = pts[pts.length - 1];
-  ctx.lineTo(last[0], last[1]);
+  drawCatmullRomCurve(ctx, pts, false, 0.5);
 }
 
 function taperEnvelope(u: number): number {
@@ -369,10 +404,17 @@ export function buildLinearTimeProfile(
   return out;
 }
 
+export interface WaveformTrailSpec {
+  spec: Float32Array | number[];
+  timeSec: number;
+  alpha: number;
+}
+
 /**
  * Renders a single frame onto `targetCtx`:
- * 1) Background Artwork = Bass-Sync Physics (20Hz-150Hz Sub-bass & Kick Onset Zoom/Shake/Flash)
- * 2) Foreground Waveform = Spectrum, Timeline, or Recorder-style Live Envelope
+ * 1) Background Artwork = Bass-Sync Physics (20Hz-150Hz Sub-bass & Kick Onset Zoom/Bloom ONLY)
+ * 2) Foreground Waveform = 26 Styles synced 100% to Spectrum, Timeline, or Recorder-style
+ *    with Catmull-Rom Cubic Splines, Deterministic Afterimage Trails, and tunable Glow/Smoothness.
  */
 export function renderStudioFrame(
   targetCtx: CanvasRenderingContext2D,
@@ -388,7 +430,8 @@ export function renderStudioFrame(
   customColors?: WaveformColorMix,
   showWaveform = true,
   playbackProgress = 1,
-  timeSec = 0
+  timeSec = 0,
+  trailSpecs?: ReadonlyArray<WaveformTrailSpec>
 ): void {
   const { width: w, height: h, baseCanvas, overlayCanvas, glowCanvas, workCanvas } = surface;
   const theme = COLOR_THEMES[themeKey] ?? COLOR_THEMES.cyberpunk;
@@ -446,19 +489,14 @@ export function renderStudioFrame(
   const wfScaleY = wfLayout.scaleY ?? wfLayout.scale;
   const animMode = wfLayout.animationMode ?? 'spectrum';
   const isTimeMode = animMode === 'recorder' || animMode === 'timeline';
+  const smoothness = Math.min(1.0, Math.max(0.0, wfLayout.smoothness ?? 0.55));
+  const trailAmount = Math.min(1.0, Math.max(0.0, wfLayout.trailAmount ?? 0.4));
+  const glowIntensity = Math.min(1.8, Math.max(0.2, wfLayout.glowIntensity ?? 1.0));
+  const smoothBonus = Math.round((smoothness - 0.35) * 6); // -2 (crisp) .. +4 (ultra-silky)
   const spanW = w * 0.84 * wfScaleX;
   const wfH = h * wfScaleY;
   const xStart = -spanW / 2;
   const xEnd = spanW / 2;
-
-  const rawSpec = specCol;
-  const sampleModeSpec = (u: number, symmetric = false) =>
-    isTimeMode ? sampleSpec(rawSpec, u) : sampleMusicalSpec(rawSpec, u, symmetric);
-
-  const buildModeProfile = (count: number, opts?: SymmetricProfileOptions) =>
-    isTimeMode
-      ? buildLinearTimeProfile(rawSpec, count, opts)
-      : buildSymmetricSmoothProfile(rawSpec, count, opts);
 
   const makeSpanGrad = (alpha = 1) => {
     const g = oCtx.createLinearGradient(xStart, 0, xEnd, 0);
@@ -480,8 +518,23 @@ export function renderStudioFrame(
     return g;
   };
 
-  oCtx.save();
-  oCtx.translate(anchorX, anchorY);
+  const drawWaveformPass = (
+    rawSpec: Float32Array | number[],
+    passTimeSec: number
+  ) => {
+    const sampleModeSpec = (u: number, symmetric = false) =>
+      isTimeMode ? sampleSpec(rawSpec, u) : sampleMusicalSpec(rawSpec, u, symmetric);
+
+    const buildModeProfile = (count: number, opts?: SymmetricProfileOptions) => {
+      const basePasses = opts?.smoothPasses ?? 3;
+      const tunedPasses = Math.max(0, Math.min(10, basePasses + smoothBonus));
+      const tunedOpts = opts ? { ...opts, smoothPasses: tunedPasses } : { smoothPasses: tunedPasses };
+      return isTimeMode
+        ? buildLinearTimeProfile(rawSpec, count, tunedOpts)
+        : buildSymmetricSmoothProfile(rawSpec, count, tunedOpts);
+    };
+
+    const timeSec = passTimeSec;
 
   if (style === 'bars_3d') {
     // 1. 3D Isometric Extruded Equalizer Bars (True linear pitch spectrum Low -> Mid -> High)
@@ -1724,7 +1777,502 @@ export function renderStudioFrame(
         oCtx.fill();
       }
     }
+  } else if (style === 'silk_ribbon_flow') {
+    // 21. SILKY FLOW: 4-Layer Aurora Translucent Silk Ribbons with Luminous Center Filament
+    const pts = 97;
+    const maxAmp = wfH * 0.19;
+    const layers = [
+      { bandStart: 0.0, bandSpan: 0.78, scale: 1.0, cycles: 1.5, col: c1, alpha: 0.24, strokeA: 0.85, lw: 2.8, smooth: 6 },
+      { bandStart: 0.1, bandSpan: 0.74, scale: 0.82, cycles: 2.0, col: cMid, alpha: 0.26, strokeA: 0.9, lw: 2.3, smooth: 5 },
+      { bandStart: 0.22, bandSpan: 0.7, scale: 0.62, cycles: 2.5, col: c2, alpha: 0.3, strokeA: 0.94, lw: 1.9, smooth: 5 },
+      { bandStart: 0.35, bandSpan: 0.62, scale: 0.42, cycles: 3.0, col: lerpColor(c1, [255, 255, 255], 0.55), alpha: 0.28, strokeA: 0.96, lw: 1.5, smooth: 4 },
+    ];
+
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+
+    for (let lIdx = 0; lIdx < layers.length; lIdx++) {
+      const lyr = layers[lIdx];
+      const profile = buildModeProfile(pts, {
+        bandStart: lyr.bandStart,
+        bandSpan: lyr.bandSpan,
+        gamma: isTimeMode ? 0.9 + lIdx * 0.08 : 0.95,
+        smoothPasses: lyr.smooth,
+        edgeFloor: 0.0,
+      });
+
+      const top: Array<[number, number]> = [];
+      const bot: Array<[number, number]> = [];
+      for (let i = 0; i < pts; i++) {
+        const u = i / (pts - 1);
+        const x = xStart + u * spanW;
+        const breathe =
+          animMode === 'recorder'
+            ? 0.78 + 0.22 * Math.sin(((timeSec + u * RECORDER_WINDOW_SEC) / RECORDER_WINDOW_SEC) * Math.PI * 2 * lyr.cycles + lIdx * 0.9)
+            : 0.8 + 0.2 * Math.cos(Math.abs(u - 0.5) * Math.PI * 2 * lyr.cycles * 0.5 + lIdx * 0.6);
+        const amp = Math.max(1.8 * scaleFactor, profile[i] * maxAmp * lyr.scale * breathe);
+        top.push([x, -amp]);
+        bot.push([x, amp]);
+      }
+
+      const bodyGrad = oCtx.createLinearGradient(0, -maxAmp * lyr.scale, 0, maxAmp * lyr.scale);
+      bodyGrad.addColorStop(0, rgbStr(lyr.col, lyr.alpha));
+      bodyGrad.addColorStop(0.5, rgbStr(lyr.col, lyr.alpha * 0.25));
+      bodyGrad.addColorStop(1, rgbStr(lyr.col, lyr.alpha));
+      oCtx.beginPath();
+      oCtx.moveTo(xStart, 0);
+      drawSmoothCurve(oCtx, top);
+      for (let i = bot.length - 1; i >= 0; i--) {
+        oCtx.lineTo(bot[i][0], bot[i][1]);
+      }
+      oCtx.closePath();
+      oCtx.fillStyle = bodyGrad;
+      oCtx.fill();
+
+      oCtx.strokeStyle = rgbStr(lerpColor(lyr.col, [255, 255, 255], 0.28), lyr.strokeA);
+      oCtx.lineWidth = Math.max(1.4, lyr.lw * scaleFactor);
+      oCtx.beginPath();
+      drawSmoothCurve(oCtx, top);
+      oCtx.stroke();
+      oCtx.beginPath();
+      drawSmoothCurve(oCtx, bot);
+      oCtx.stroke();
+    }
+
+    const filament = oCtx.createLinearGradient(xStart, 0, xEnd, 0);
+    filament.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    filament.addColorStop(0.18, 'rgba(255, 255, 255, 0.55)');
+    filament.addColorStop(0.5, 'rgba(255, 255, 255, 0.96)');
+    filament.addColorStop(0.82, 'rgba(255, 255, 255, 0.55)');
+    filament.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    oCtx.strokeStyle = filament;
+    oCtx.lineWidth = Math.max(1.2, 2.0 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.stroke();
+  } else if (style === 'liquid_glass_wave') {
+    // 22. SILKY FLOW: Liquid Glass Translucent Wave with Specular White Crest & Soft Reflection
+    const pts = 97;
+    const maxAmp = wfH * 0.19;
+    const profile = buildModeProfile(pts, {
+      bandStart: 0.0,
+      bandSpan: 0.86,
+      gamma: 0.94,
+      smoothPasses: 7,
+      edgeFloor: 0.0,
+    });
+
+    const crest: Array<[number, number]> = [];
+    const innerCaustic: Array<[number, number]> = [];
+    const reflection: Array<[number, number]> = [];
+    for (let i = 0; i < pts; i++) {
+      const u = i / (pts - 1);
+      const x = xStart + u * spanW;
+      const waveRipple =
+        animMode === 'recorder'
+          ? 0.84 + 0.16 * Math.sin(((timeSec + u * RECORDER_WINDOW_SEC) / RECORDER_WINDOW_SEC) * Math.PI * 6)
+          : 1.0;
+      const amp = Math.max(2.5 * scaleFactor, profile[i] * maxAmp * waveRipple);
+      crest.push([x, -amp]);
+      innerCaustic.push([x, -amp * 0.54]);
+      reflection.push([x, amp * 0.5]);
+    }
+
+    // Translucent liquid glass body
+    const glassGrad = oCtx.createLinearGradient(0, -maxAmp, 0, maxAmp * 0.12);
+    glassGrad.addColorStop(0, rgbStr(lerpColor(c1, [255, 255, 255], 0.25), 0.72));
+    glassGrad.addColorStop(0.42, rgbStr(cMid, 0.36));
+    glassGrad.addColorStop(0.88, rgbStr(c2, 0.16));
+    glassGrad.addColorStop(1, rgbStr(c2, 0.04));
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    drawSmoothCurve(oCtx, crest);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.closePath();
+    oCtx.fillStyle = glassGrad;
+    oCtx.fill();
+
+    // Inner caustic gloss highlight
+    const causticGrad = oCtx.createLinearGradient(0, -maxAmp * 0.54, 0, 0);
+    causticGrad.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
+    causticGrad.addColorStop(1, 'rgba(255, 255, 255, 0.02)');
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    drawSmoothCurve(oCtx, innerCaustic);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.closePath();
+    oCtx.fillStyle = causticGrad;
+    oCtx.fill();
+
+    // Soft glass reflection beneath baseline
+    const reflGrad = oCtx.createLinearGradient(0, 0, 0, maxAmp * 0.5);
+    reflGrad.addColorStop(0, rgbStr(cMid, 0.3));
+    reflGrad.addColorStop(1, rgbStr(c2, 0.02));
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    drawSmoothCurve(oCtx, reflection);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.closePath();
+    oCtx.fillStyle = reflGrad;
+    oCtx.fill();
+
+    // Outer colored glass edge + razor-sharp white specular highlight
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    oCtx.strokeStyle = makeSymGrad(0.95);
+    oCtx.lineWidth = Math.max(2.6, 4.2 * scaleFactor);
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, crest);
+    oCtx.stroke();
+
+    oCtx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+    oCtx.lineWidth = Math.max(1.2, 1.8 * scaleFactor);
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, crest);
+    oCtx.stroke();
+
+    oCtx.strokeStyle = makeSymGrad(0.32);
+    oCtx.lineWidth = Math.max(1.2, 1.8 * scaleFactor);
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, reflection);
+    oCtx.stroke();
+
+    // Crisp hairline water horizon
+    oCtx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+    oCtx.lineWidth = Math.max(1.0, 1.5 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.stroke();
+  } else if (style === 'velvet_nebula') {
+    // 23. SILKY FLOW: Velvet Nebula Soft Cloud Aura (zero harsh strokes, pure dreamy breathing mist)
+    const lobes = 29;
+    const maxAmp = wfH * 0.21;
+    const profile = buildModeProfile(lobes, {
+      bandStart: 0.0,
+      bandSpan: 0.88,
+      gamma: 0.9,
+      smoothPasses: 6,
+      edgeFloor: 0.06,
+    });
+
+    for (let i = 0; i < lobes; i++) {
+      const u = i / (lobes - 1);
+      const x = xStart + u * spanW;
+      const val = profile[i];
+      const col = isTimeMode
+        ? sampleColor3(c1, cMid, c2, u)
+        : sampleColor3(c2, cMid, c1, 1 - Math.abs(u - 0.5) * 2);
+      const r = Math.max(10 * scaleFactor, (spanW / lobes) * (1.2 + val * 1.45));
+      const yOff = val * maxAmp * 0.38;
+
+      const drawCloud = (cy: number, radius: number, alpha: number) => {
+        const g = oCtx.createRadialGradient(x, cy, 0, x, cy, radius);
+        g.addColorStop(0, rgbStr(lerpColor(col, [255, 255, 255], 0.38), alpha));
+        g.addColorStop(0.4, rgbStr(col, alpha * 0.62));
+        g.addColorStop(1, rgbStr(col, 0));
+        oCtx.fillStyle = g;
+        oCtx.beginPath();
+        oCtx.arc(x, cy, radius, 0, Math.PI * 2);
+        oCtx.fill();
+      };
+
+      drawCloud(-yOff, r * 0.92, 0.26 + val * 0.34);
+      drawCloud(yOff * 0.72, r * 0.78, 0.18 + val * 0.24);
+    }
+
+    // Whisper-soft glowing core mist line
+    const coreGrad = oCtx.createLinearGradient(xStart, 0, xEnd, 0);
+    coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    coreGrad.addColorStop(0.25, rgbStr(c1, 0.5));
+    coreGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.85)');
+    coreGrad.addColorStop(0.75, rgbStr(c2, 0.5));
+    coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    oCtx.strokeStyle = coreGrad;
+    oCtx.lineWidth = Math.max(1.8, 3.0 * scaleFactor);
+    oCtx.lineCap = 'round';
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.stroke();
+  } else if (style === 'liquid_pearls') {
+    // 24. SILKY FLOW: Liquid Pearls — Luminous Graded Beads Gliding Along Silky Harmonic Curves
+    const beads = 43;
+    const maxAmp = wfH * 0.175;
+    const profile = buildModeProfile(beads, {
+      bandStart: 0.0,
+      bandSpan: 0.88,
+      gamma: 0.95,
+      smoothPasses: 5,
+      edgeFloor: 0.05,
+    });
+
+    const upperPts: Array<[number, number]> = [];
+    const lowerPts: Array<[number, number]> = [];
+    for (let i = 0; i < beads; i++) {
+      const u = i / (beads - 1);
+      const x = xStart + u * spanW;
+      const carrier =
+        animMode === 'recorder'
+          ? 0.55 + 0.45 * Math.sin(((timeSec + u * RECORDER_WINDOW_SEC) / RECORDER_WINDOW_SEC) * Math.PI * 10)
+          : 0.72 + 0.28 * Math.cos(Math.abs(u - 0.5) * Math.PI * 5);
+      const amp = Math.max(2.5 * scaleFactor, profile[i] * maxAmp * carrier);
+      upperPts.push([x, -amp]);
+      lowerPts.push([x, amp]);
+    }
+
+    // Gossamer guiding silk threads connecting the pearls
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    oCtx.strokeStyle = makeSymGrad(0.45);
+    oCtx.lineWidth = Math.max(1.2, 2.0 * scaleFactor);
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, upperPts);
+    oCtx.stroke();
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, lowerPts);
+    oCtx.stroke();
+
+    // Subtle soft glowing baseline
+    oCtx.strokeStyle = makeSymGrad(0.22);
+    oCtx.lineWidth = Math.max(1.0, 1.4 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.stroke();
+
+    // Render luminous pearls with bright white inner specular dots
+    for (let i = 0; i < beads; i++) {
+      const u = i / (beads - 1);
+      const v = profile[i];
+      const col = isTimeMode
+        ? sampleColor3(c1, cMid, c2, u)
+        : sampleColor3(c2, cMid, c1, 1 - Math.abs(u - 0.5) * 2);
+      const r = Math.max(1.8, (2.2 + v * 5.2) * scaleFactor);
+      const [ux, uy] = upperPts[i];
+      const [lx, ly] = lowerPts[i];
+
+      oCtx.fillStyle = rgbStr(col, 0.34 + v * 0.4);
+      oCtx.beginPath();
+      oCtx.arc(ux, uy, r * 1.45, 0, Math.PI * 2);
+      oCtx.moveTo(lx + r * 1.45, ly);
+      oCtx.arc(lx, ly, r * 1.45, 0, Math.PI * 2);
+      oCtx.fill();
+
+      oCtx.fillStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.38), 0.94);
+      oCtx.beginPath();
+      oCtx.arc(ux, uy, r, 0, Math.PI * 2);
+      oCtx.moveTo(lx + r, ly);
+      oCtx.arc(lx, ly, r, 0, Math.PI * 2);
+      oCtx.fill();
+
+      oCtx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      oCtx.beginPath();
+      oCtx.arc(ux, uy, r * 0.38, 0, Math.PI * 2);
+      oCtx.moveTo(lx + r * 0.38, ly);
+      oCtx.arc(lx, ly, r * 0.38, 0, Math.PI * 2);
+      oCtx.fill();
+    }
+  } else if (style === 'cinematic_horizon') {
+    // 25. SILKY FLOW: Cinematic Anamorphic Horizon (film-grade thin beam + vertical silky light curtains)
+    const pts = 97;
+    const maxAmp = wfH * 0.21;
+    const profile = buildModeProfile(pts, {
+      bandStart: 0.0,
+      bandSpan: 0.84,
+      gamma: 0.95,
+      smoothPasses: 7,
+      edgeFloor: 0.0,
+    });
+
+    const upper: Array<[number, number]> = [];
+    const lower: Array<[number, number]> = [];
+    for (let i = 0; i < pts; i++) {
+      const u = i / (pts - 1);
+      const x = xStart + u * spanW;
+      const amp = Math.max(1.4 * scaleFactor, profile[i] * maxAmp);
+      upper.push([x, -amp]);
+      lower.push([x, amp * 0.62]);
+    }
+
+    // Soft vertical mist above & below the anamorphic horizon
+    const upGrad = oCtx.createLinearGradient(0, -maxAmp, 0, 0);
+    upGrad.addColorStop(0, rgbStr(c1, 0.04));
+    upGrad.addColorStop(0.6, rgbStr(cMid, 0.34));
+    upGrad.addColorStop(1, rgbStr(c1, 0.82));
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    drawSmoothCurve(oCtx, upper);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.closePath();
+    oCtx.fillStyle = upGrad;
+    oCtx.fill();
+
+    const dnGrad = oCtx.createLinearGradient(0, 0, 0, maxAmp * 0.62);
+    dnGrad.addColorStop(0, rgbStr(cMid, 0.56));
+    dnGrad.addColorStop(1, rgbStr(c2, 0.02));
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    drawSmoothCurve(oCtx, lower);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.closePath();
+    oCtx.fillStyle = dnGrad;
+    oCtx.fill();
+
+    // Subtle vertical anamorphic light flares on active crests
+    const flareStep = 4;
+    for (let i = 2; i < pts - 2; i += flareStep) {
+      const v = profile[i];
+      if (v < 0.25) continue;
+      const u = i / (pts - 1);
+      const x = xStart + u * spanW;
+      const fH = v * maxAmp * 1.15;
+      const fCol = isTimeMode
+        ? sampleColor3(c1, cMid, c2, u)
+        : sampleColor3(c2, cMid, c1, 1 - Math.abs(u - 0.5) * 2);
+      const fGrad = oCtx.createLinearGradient(x, -fH, x, fH * 0.72);
+      fGrad.addColorStop(0, rgbStr(fCol, 0));
+      fGrad.addColorStop(0.58, rgbStr(lerpColor(fCol, [255, 255, 255], 0.45), v * 0.42));
+      fGrad.addColorStop(1, rgbStr(fCol, 0));
+      oCtx.strokeStyle = fGrad;
+      oCtx.lineWidth = Math.max(1.2, 2.2 * scaleFactor);
+      oCtx.beginPath();
+      oCtx.moveTo(x, -fH);
+      oCtx.lineTo(x, fH * 0.72);
+      oCtx.stroke();
+    }
+
+    // Primary razor-thin cinema ridge + blazing horizontal anamorphic flare beam
+    oCtx.lineCap = 'round';
+    oCtx.strokeStyle = makeSymGrad(0.95);
+    oCtx.lineWidth = Math.max(1.6, 2.5 * scaleFactor);
+    oCtx.beginPath();
+    drawSmoothCurve(oCtx, upper);
+    oCtx.stroke();
+
+    const beamGrad = oCtx.createLinearGradient(xStart, 0, xEnd, 0);
+    beamGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    beamGrad.addColorStop(0.14, rgbStr(c1, 0.72));
+    beamGrad.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+    beamGrad.addColorStop(0.86, rgbStr(c2, 0.72));
+    beamGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    oCtx.strokeStyle = beamGrad;
+    oCtx.lineWidth = Math.max(2.2, 3.6 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, 0);
+    oCtx.lineTo(xEnd, 0);
+    oCtx.stroke();
+
+    const wideFlare = oCtx.createLinearGradient(xStart * 1.1, 0, xEnd * 1.1, 0);
+    wideFlare.addColorStop(0, rgbStr(c1, 0));
+    wideFlare.addColorStop(0.5, 'rgba(255, 255, 255, 0.35)');
+    wideFlare.addColorStop(1, rgbStr(c2, 0));
+    oCtx.strokeStyle = wideFlare;
+    oCtx.lineWidth = Math.max(8, 16 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart * 1.06, 0);
+    oCtx.lineTo(xEnd * 1.06, 0);
+    oCtx.stroke();
+  } else if (style === 'orbital_silk_ring') {
+    // 26. SILKY FLOW: Orbital Silk Ring (symmetric closed Catmull-Rom dual halo scaling independently with X/Y)
+    const pts = 96;
+    const baseRx = Math.min(w, h) * 0.24 * wfScaleX;
+    const baseRy = Math.min(w, h) * 0.24 * wfScaleY;
+    const maxDisp = Math.min(w, h) * 0.085 * ((wfScaleX + wfScaleY) * 0.5);
+    const profile = buildModeProfile(pts, {
+      bandStart: 0.0,
+      bandSpan: 0.85,
+      gamma: 0.96,
+      smoothPasses: 6,
+      edgeFloor: 0.22,
+    });
+
+    const outerPts: Array<[number, number]> = [];
+    const midPts: Array<[number, number]> = [];
+    const innerPts: Array<[number, number]> = [];
+
+    for (let i = 0; i < pts; i++) {
+      const frac = i / pts;
+      const angle = frac * Math.PI * 2 - Math.PI / 2;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const val = profile[i];
+      const mod =
+        animMode === 'recorder'
+          ? 0.85 + 0.15 * Math.sin(frac * Math.PI * 6 + timeSec * 4.5)
+          : 1.0;
+      const d = val * maxDisp * mod;
+      outerPts.push([cosA * (baseRx + d), sinA * (baseRy + d)]);
+      midPts.push([cosA * (baseRx + d * 0.35), sinA * (baseRy + d * 0.35)]);
+      innerPts.push([cosA * Math.max(8, baseRx - d * 0.55), sinA * Math.max(8, baseRy - d * 0.55)]);
+    }
+
+    const ringGrad = oCtx.createLinearGradient(-baseRx, -baseRy, baseRx, baseRy);
+    ringGrad.addColorStop(0, rgbStr(c1, 0.96));
+    ringGrad.addColorStop(0.5, rgbStr(cMid, 0.94));
+    ringGrad.addColorStop(1, rgbStr(c2, 0.96));
+
+    // Faint inner silk aura fill
+    oCtx.beginPath();
+    drawCatmullRomCurve(oCtx, outerPts, true, 0.5);
+    oCtx.fillStyle = rgbStr(cMid, 0.09);
+    oCtx.fill();
+
+    // Inner mirrored silk ring
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    oCtx.strokeStyle = rgbStr(c2, 0.56);
+    oCtx.lineWidth = Math.max(1.5, 2.4 * scaleFactor);
+    oCtx.beginPath();
+    drawCatmullRomCurve(oCtx, innerPts, true, 0.5);
+    oCtx.stroke();
+
+    // Mid core ring
+    oCtx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    oCtx.lineWidth = Math.max(1.2, 1.9 * scaleFactor);
+    oCtx.beginPath();
+    drawCatmullRomCurve(oCtx, midPts, true, 0.5);
+    oCtx.stroke();
+
+    // Primary outer silky ring
+    oCtx.strokeStyle = ringGrad;
+    oCtx.lineWidth = Math.max(2.6, 4.2 * scaleFactor);
+    oCtx.beginPath();
+    drawCatmullRomCurve(oCtx, outerPts, true, 0.5);
+    oCtx.stroke();
+
+    // Soft glowing pearl accents on top/bottom/left/right cardinal points
+    const cardinalR = Math.max(2.4, 3.8 * scaleFactor);
+    oCtx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    oCtx.beginPath();
+    for (let k = 0; k < 4; k++) {
+      const idx = Math.floor((k * pts) / 4);
+      const [px, py] = outerPts[idx];
+      oCtx.moveTo(px + cardinalR, py);
+      oCtx.arc(px, py, cardinalR, 0, Math.PI * 2);
+    }
+    oCtx.fill();
   }
+  };
+
+  oCtx.save();
+  oCtx.translate(anchorX, anchorY);
+
+  // Deterministic Ghost Afterimage Trails (-66ms / -33ms) strictly from real audio history
+  if (trailAmount > 0.02 && trailSpecs && trailSpecs.length > 0) {
+    for (const tr of trailSpecs) {
+      const trailAlpha = Math.min(0.45, Math.max(0.0, tr.alpha * trailAmount));
+      if (trailAlpha <= 0.015) continue;
+      oCtx.save();
+      oCtx.globalAlpha = trailAlpha;
+      drawWaveformPass(tr.spec, tr.timeSec);
+      oCtx.restore();
+    }
+  }
+
+  // Primary exact-timestamp live waveform (alpha = 1.0)
+  drawWaveformPass(specCol, timeSec);
 
   oCtx.restore();
 
@@ -1799,14 +2347,14 @@ export function renderStudioFrame(
   targetCtx.imageSmoothingEnabled = true;
   targetCtx.imageSmoothingQuality = 'medium';
   targetCtx.globalCompositeOperation = 'lighter';
-  // Wide atmospheric bloom
-  targetCtx.globalAlpha = 0.88 * wfLayout.opacity;
+  // Wide atmospheric bloom (scaled smoothly by glowIntensity)
+  targetCtx.globalAlpha = Math.min(1.0, 0.88 * wfLayout.opacity * glowIntensity);
   targetCtx.drawImage(glowCanvas, 0, 0, w, h);
   // Medium silky halo
-  targetCtx.globalAlpha = 0.62 * wfLayout.opacity;
+  targetCtx.globalAlpha = Math.min(1.0, 0.62 * wfLayout.opacity * glowIntensity);
   targetCtx.drawImage(workCanvas, 0, 0, w, h);
   // Crisp core waveform
-  targetCtx.globalAlpha = 0.92 * wfLayout.opacity;
+  targetCtx.globalAlpha = Math.min(1.0, 0.92 * wfLayout.opacity);
   targetCtx.drawImage(overlayCanvas, 0, 0, w, h);
   targetCtx.restore();
 }
