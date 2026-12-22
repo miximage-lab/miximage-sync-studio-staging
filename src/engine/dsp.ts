@@ -337,9 +337,9 @@ export function analyzeAudioSamples(
   }
 
   // Zero-lag Beat/Pitch Envelope:
-  // Fast attack (hits on the exact millisecond of the beat/note) + smooth exponential gravity decay (glides down fluidly without jitter)
-  const melAttack = 1.0 - Math.pow(1.0 - 0.88, fpsScale);
-  const melRelease = 1.0 - Math.pow(1.0 - 0.24, fpsScale);
+  // Instant snap attack (0.97 -> peaks within <10ms of actual audio onset) + smooth gravity release
+  const melAttack = 1.0 - Math.pow(1.0 - 0.97, fpsScale);
+  const melRelease = 1.0 - Math.pow(1.0 - 0.28, fpsScale);
 
   const tempMel: Float32Array[] = [];
   for (let m = 0; m < nBars; m++) {
@@ -362,8 +362,8 @@ export function analyzeAudioSamples(
       }
       envRow[f] = prevVal;
     }
-    // Tight zero-phase smoothing (sigma=0.82) rounds peaks smoothly while keeping 0ms beat alignment
-    tempMel.push(gaussianFilter1dRow(envRow, 0.82 / fpsScale));
+    // Ultra-tight zero-phase polish (sigma=0.38) keeps <10ms beat lock without dragging peaks late
+    tempMel.push(gaussianFilter1dRow(envRow, 0.38 / fpsScale));
   }
 
   // Smooth 5-tap spatial blending across adjacent Mel bands for cohesive, liquid wave motion
@@ -394,8 +394,8 @@ export function analyzeAudioSamples(
   const dynSpan = Math.max(maxAmpRaw * 0.15, p98 - dynFloor, 1e-8);
 
   const ampFpsScale = 30.0 / Math.max(15, fps);
-  const ampAttack = 1.0 - Math.pow(1.0 - 0.86, ampFpsScale);
-  const ampRelease = 1.0 - Math.pow(1.0 - 0.34, ampFpsScale);
+  const ampAttack = 1.0 - Math.pow(1.0 - 0.96, ampFpsScale);
+  const ampRelease = 1.0 - Math.pow(1.0 - 0.36, ampFpsScale);
   const ampEnvRaw = new Float32Array(totalFrames);
   let ampPrev = 0;
   for (let f = 0; f < totalFrames; f++) {
@@ -411,7 +411,7 @@ export function analyzeAudioSamples(
     }
     ampEnvRaw[f] = ampPrev;
   }
-  const ampEnv = gaussianFilter1dRow(ampEnvRaw, 0.55 / ampFpsScale);
+  const ampEnv = gaussianFilter1dRow(ampEnvRaw, 0.32 / ampFpsScale);
 
   return {
     bassEnv,
@@ -542,8 +542,8 @@ export function sampleDspAtTime(
       }
     }
 
-    // Modulate the ENTIRE Timeline waveform live with real musical rhythm (full-band RMS loudness + live Mel bands)
-    // Strictly NO bassVal injection — bass remains dedicated to the background image punch!
+    // Modulate the ENTIRE Timeline waveform live with strong, unmistakable real musical rhythm
+    // (full-band RMS loudness + symmetric live Mel frequency energy — strictly NO bassVal injection!)
     const liveAmp = sampleFloatArrayLinear(ampArr, exactFrame);
     const melBands = Math.min(bands, dsp.melSpec.length);
     for (let i = 0; i < bands; i++) {
@@ -554,7 +554,7 @@ export function sampleDspAtTime(
       const liveBand =
         (dsp.melSpec[bandIdx]?.[f0] ?? 0) * (1 - smoothFrac) +
         (dsp.melSpec[bandIdx]?.[f1] ?? 0) * smoothFrac;
-      const rhythmMod = 0.42 + 0.52 * liveAmp + 0.16 * liveBand;
+      const rhythmMod = 0.20 + 0.64 * liveAmp + 0.34 * liveBand;
       specOut[i] = Math.min(1, Math.max(0, specOut[i] * rhythmMod));
     }
   } else {

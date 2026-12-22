@@ -846,17 +846,17 @@ def analyze_audio(audio_path, fps, duration_sec, n_bars=64):
     dyn_floor = p10 * 0.65
     dyn_span = max(float(rms_aligned.max()) * 0.15, p98 - dyn_floor, 1e-8)
     amp_lin = np.clip((rms_aligned - dyn_floor) / dyn_span, 0.0, 1.0) ** 1.28
-    amp_attack = 1.0 - ((1.0 - 0.86) ** fps_scale)
-    amp_release = 1.0 - ((1.0 - 0.34) ** fps_scale)
+    amp_attack = 1.0 - ((1.0 - 0.96) ** fps_scale)
+    amp_release = 1.0 - ((1.0 - 0.36) ** fps_scale)
     amp_env = _apply_ar_envelope(amp_lin.astype(np.float32), amp_attack, amp_release)
-    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0), sigma=max(0.45, 0.55 / fps_scale))
+    amp_env = gaussian_filter1d(np.clip(amp_env, 0.0, 1.0), sigma=max(0.28, 0.32 / fps_scale))
 
     # 4. 64-band Mel spectrogram with perceptual frequency tilt + adaptive ref + AR envelope (matching dsp.ts)
     tilt = (1.0 + (np.arange(n_bars, dtype=np.float32) / max(1, n_bars - 1)) ** 1.15 * 8.5)[:, None]
     mel_w = mel * tilt
     global_max = float(mel_w.max()) + 1e-10
-    mel_attack = 1.0 - ((1.0 - 0.88) ** fps_scale)
-    mel_release = 1.0 - ((1.0 - 0.24) ** fps_scale)
+    mel_attack = 1.0 - ((1.0 - 0.97) ** fps_scale)
+    mel_release = 1.0 - ((1.0 - 0.28) ** fps_scale)
     mel_frames = np.zeros((n_bars, total_frames), dtype=np.float32)
     for b in range(n_bars):
         local_max = float(mel_w[b].max())
@@ -868,7 +868,7 @@ def analyze_audio(audio_path, fps, duration_sec, n_bars=64):
         shaped = (smooth_norm ** 1.18).astype(np.float32)
         aligned = np.interp(dst_sec, mel_t, shaped).astype(np.float32)
         env_row = _apply_ar_envelope(aligned, mel_attack, mel_release)
-        mel_frames[b] = gaussian_filter1d(np.clip(env_row, 0.0, 1.0), sigma=max(0.55, 0.82 / fps_scale))
+        mel_frames[b] = gaussian_filter1d(np.clip(env_row, 0.0, 1.0), sigma=max(0.32, 0.38 / fps_scale))
 
     # 5-tap spatial smoothing across adjacent Mel bands
     if n_bars >= 3:
@@ -1291,7 +1291,7 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                 # (Strictly NO bass_env injection — bass stays dedicated to background image punch!)
                 live_amp = float(amp_env[min(max_amp_idx, f_idx)])
                 live_band = mel_frames[tl_sym_band_idx, min(mel_frames.shape[1] - 1, f_idx)]
-                rhythm_mod = 0.42 + 0.52 * live_amp + 0.16 * live_band
+                rhythm_mod = 0.20 + 0.64 * live_amp + 0.34 * live_band
                 return np.clip(timeline_col * rhythm_mod, 0.0, 1.0).astype(np.float32)
             return mel_frames[:, f_idx]
 
