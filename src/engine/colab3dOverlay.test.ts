@@ -6,6 +6,7 @@ import {
   COLAB_3D_OVERLAY_NOTEBOOK_URL,
   OVERLAY_3D_PALETTES,
   OVERLAY_3D_STYLES,
+  OVERLAY_WAVE_STYLES,
   generate3dOverlayNotebookJson,
   generate3dOverlayPython,
 } from './colab3dOverlay';
@@ -56,14 +57,15 @@ function createMockCanvas() {
   return { canvas, ctx };
 }
 
-test('OVERLAY_3D_STYLES defines 6 seamless styles and 5 palettes', () => {
+test('OVERLAY_3D_STYLES defines 6 seamless ambient styles, 6 waveform styles, and 5 palettes', () => {
   assert.equal(OVERLAY_3D_STYLES.length, 6);
+  assert.equal(OVERLAY_WAVE_STYLES.length, 6);
   assert.equal(OVERLAY_3D_PALETTES.length, 5);
 });
 
-test('generate3dOverlayPython includes all 6 styles, NVENC/libx264, and VP9 alpha flags', () => {
+test('generate3dOverlayPython includes all 12 styles, NVENC/libx264, and VP9 alpha flags', () => {
   const py = generate3dOverlayPython();
-  for (const st of OVERLAY_3D_STYLES) {
+  for (const st of [...OVERLAY_3D_STYLES, ...OVERLAY_WAVE_STYLES]) {
     assert.ok(py.includes(st.key), `Missing style ${st.key}`);
   }
   for (const pal of OVERLAY_3D_PALETTES) {
@@ -94,7 +96,8 @@ test('generate3dOverlayNotebookJson produces valid nbformat 4 matching disk copy
   const combined = nb.cells.map((c) => c.source.join('')).join('\n');
   assert.ok(combined.includes('MixImage_3D_Overlays'));
   assert.ok(combined.includes('drive.mount'));
-  assert.ok(combined.includes('BATCH_ALL_6_STYLES'));
+  assert.ok(combined.includes('waveform_6_styles'));
+  assert.ok(combined.includes('WAVE_STYLE_KEYS'));
   assert.ok(
     COLAB_3D_OVERLAY_NOTEBOOK_URL.includes('colab/MixImage_3D_Overlay_Generator.ipynb')
   );

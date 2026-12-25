@@ -2260,15 +2260,15 @@ export function generateColabNotebookJson(): string {
   ];
 
   const cell2OverlayLines = [
-    '#@title (ตัวเลือกเสริม) เซลล์ที่ 2: เจนคลัง 3D Overlay Loop ไร้รอยต่อเก็บลง MyDrive/MixImage_3D_Overlays\n',
-    'STYLE = "aurora_ribbon_3d" #@param ["aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
+    '#@title (ตัวเลือกเสริม) เซลล์ที่ 2: เจนคลังคลื่นเสียง/แสง 3D Overlay Loop เก็บลง MyDrive/MixImage_3D_Overlays\n',
+    'PACK = "waveform_6_styles" #@param ["waveform_6_styles", "ambient_6_styles", "single_style"]\n',
+    'STYLE = "wave_silk_pulse" #@param ["wave_silk_pulse", "wave_3d_eq_bars", "wave_radial_spectrum", "wave_mirror_horizon", "wave_plasma_hills", "wave_twin_ribbon", "aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
     'PALETTE = "aurora_cyan" #@param ["aurora_cyan", "sunset_gold", "midnight_violet", "cyber_magenta", "emerald_ice"]\n',
-    'RESOLUTION = "1080x1080 (1:1)" #@param ["1080x1080 (1:1)", "1920x1080 (16:9)", "1080x1920 (9:16)"]\n',
+    'RESOLUTION = "1920x1080 (16:9)" #@param ["1920x1080 (16:9)", "1080x1080 (1:1)", "1080x1920 (9:16)"]\n',
     'FPS = 60 #@param [30, 60] {type:"raw"}\n',
     'LOOP_SEC = 10 #@param {type:"slider", min:6, max:20, step:2}\n',
     'GLOW = 1.0 #@param {type:"slider", min:0.4, max:1.8, step:0.1}\n',
     'FORMAT = "mp4_screen" #@param ["mp4_screen", "webm_alpha"]\n',
-    'BATCH_ALL_6_STYLES = False #@param {type:"boolean"}\n',
     '\n',
     'import os\n',
     'out_dir = "/content/drive/MyDrive/MixImage_3D_Overlays" if os.path.isdir("/content/drive/MyDrive") else "/content/MixImage_3D_Overlays"\n',
@@ -2279,10 +2279,16 @@ export function generateColabNotebookJson(): string {
     'import overlay_3d_engine as ov3d\n',
     'w, h = ov3d.RESOLUTION_MAP[RESOLUTION]\n',
     'ext = "webm" if FORMAT == "webm_alpha" else "mp4"\n',
-    'for st in (ov3d.STYLE_KEYS if BATCH_ALL_6_STYLES else [STYLE]):\n',
-    '    out_path = os.path.join(out_dir, f"overlay3d_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}")\n',
+    'if PACK == "waveform_6_styles":\n',
+    '    targets, prefix = ov3d.WAVE_STYLE_KEYS, "wave3d"\n',
+    'elif PACK == "ambient_6_styles":\n',
+    '    targets, prefix = ov3d.STYLE_KEYS, "shader3d"\n',
+    'else:\n',
+    '    targets, prefix = [STYLE], ("wave3d" if STYLE in ov3d.WAVE_STYLE_KEYS else "shader3d")\n',
+    'for st in targets:\n',
+    '    out_path = os.path.join(out_dir, f"{prefix}_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}")\n',
     '    ov3d.render_overlay_clip(style=st, palette_name=PALETTE, out_path=out_path, width=w, height=h, fps=int(FPS), loop_sec=int(LOOP_SEC), glow=float(GLOW), output_format=FORMAT)\n',
-    'print("🎉 เจนคลัง 3D Overlay Loop เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วกด \\"✦ ใช้เป็น 3D Overlay\\" ได้เลย")\n',
+    'print("🎉 เจนคลังคลื่นเสียง 3D Overlay Loop เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วค้นหา \\"wave3d_\\" กด \\"✦ ใช้เป็น 3D Overlay\\" ได้เลย")\n',
   ];
 
   const notebook = {

@@ -40,6 +40,39 @@ export const OVERLAY_3D_STYLES: Overlay3dStyleSpec[] = [
   },
 ];
 
+export const OVERLAY_WAVE_STYLES: Overlay3dStyleSpec[] = [
+  {
+    key: 'wave_silk_pulse',
+    label: 'Silk Soundwave Pulse',
+    description: 'คลื่นเสียงเส้นไหม 5 ชั้นซ้อนไล่แสงฟุ้งนุ่ม ไร้รอยหยัก',
+  },
+  {
+    key: 'wave_3d_eq_bars',
+    label: '3D Glass EQ Bars',
+    description: 'แท่งอีควอไลเซอร์แก้ว 40 แท่งขอบมนพร้อมเงาสะท้อนพื้น',
+  },
+  {
+    key: 'wave_radial_spectrum',
+    label: 'Radial Spectrum Ring',
+    description: 'วงแหวนคลื่นเสียง 60 เส้นเรืองแสงรอบจุดกึ่งกลาง วางครอบโลโก้ได้ลงตัว',
+  },
+  {
+    key: 'wave_mirror_horizon',
+    label: 'Mirror Horizon Wave',
+    description: 'คลื่นเสียงสมมาตรบน-ล่างคมชัดพร้อมแกนแสงแนวนอนสีขาว',
+  },
+  {
+    key: 'wave_plasma_hills',
+    label: 'Plasma Wave Hills',
+    description: 'ภูเขาคลื่นเสียงโปร่งแสง 4 ชั้นซ้อนไล่เฉดขอบเรืองแสงละมุน',
+  },
+  {
+    key: 'wave_twin_ribbon',
+    label: 'Twin Stereo Ribbon',
+    description: 'ริบบิ้นคลื่นเสียงสเตอริโอคู่ถักเกลียวสลับจังหวะพริ้วไหว',
+  },
+];
+
 export const OVERLAY_3D_PALETTES = [
   'aurora_cyan',
   'sunset_gold',
@@ -85,6 +118,17 @@ STYLE_KEYS = [
     "prism_glass_rings",
     "velvet_bokeh_storm",
 ]
+
+WAVE_STYLE_KEYS = [
+    "wave_silk_pulse",
+    "wave_3d_eq_bars",
+    "wave_radial_spectrum",
+    "wave_mirror_horizon",
+    "wave_plasma_hills",
+    "wave_twin_ribbon",
+]
+
+ALL_STYLE_KEYS = WAVE_STYLE_KEYS + STYLE_KEYS
 
 RESOLUTION_MAP = {
     "1080x1080 (1:1)":  (1080, 1080),
@@ -147,7 +191,172 @@ def _render_shader_sample(style, xx, yy, phase, c0, c1, c2, bokeh_params):
     sh, sw = xx.shape
     img = torch.zeros((sh, sw, 3), device=DEVICE, dtype=torch.float32)
 
-    if style == "aurora_ribbon_3d":
+    if style == "wave_silk_pulse":
+        # 5 silky multi-layered volumetric soundwave curtains centered at yy=0
+        u_x = xx / (1.55)
+        env = torch.exp(-(u_x * u_x) * 1.45)
+        for i in range(5):
+            fi = i / 4.0
+            amp = (0.34 - fi * 0.048) * (0.58 + 0.42 * math.sin(phase * (1 if i % 2 == 0 else 2) + i * 1.1))
+            freq = 3.2 + i * 0.95
+            spd = 2.0 if i % 2 == 0 else -1.0
+            mod = 0.65 + 0.35 * torch.cos(xx * 2.2 - phase + i * 1.4)
+            y_w = amp * torch.sin(xx * freq - phase * spd + i * 0.85) * mod * env
+            dist = yy - y_w
+            sigma = 0.022 + fi * 0.012
+            sheet = torch.exp(-(dist * dist) / (2.0 * sigma * sigma))
+            core = torch.exp(-(dist * dist) / (2.0 * (0.0045 + fi * 0.0018) ** 2))
+            col = _mix3(c0, c1, c2, torch.clamp(0.5 + 0.42 * u_x + (fi - 0.5) * 0.28, 0.0, 1.0))
+            img += col * (sheet * 0.42 + core * 0.65).unsqueeze(-1)
+            img += (core * 0.38).unsqueeze(-1)
+        # Subtle glowing center baseline
+        axis = torch.exp(-(yy * yy) / 0.000045) * env
+        img += (axis * 0.55).unsqueeze(-1)
+
+    elif style == "wave_3d_eq_bars":
+        # 40 rounded glowing SDF equalizer bars with glossy mirror floor reflection
+        n_bars = 40.0
+        x_span = 1.48
+        inside_x = (torch.abs(xx) <= x_span).float()
+        bx = (xx / (x_span * 2.0) + 0.5) * n_bars
+        bar_idx = torch.floor(bx)
+        bar_center = ((bar_idx + 0.5) / n_bars - 0.5) * (x_span * 2.0)
+        bar_pos = (bar_idx + 0.5) / n_bars  # [0, 1]
+        bar_abs = torch.abs(bar_pos - 0.5) * 2.0
+        bw = (x_span / n_bars) * 0.62
+        dx = torch.abs(xx - bar_center)
+        # Smooth analytical beat envelope using integer harmonics (100% seamless loop!)
+        h1 = 0.5 + 0.5 * torch.sin(bar_pos * 12.56637 + phase * 2.0)
+        h2 = 0.5 + 0.5 * torch.cos(bar_abs * 9.42478 - phase * 1.0)
+        h3 = 0.5 + 0.5 * torch.sin(bar_abs * 18.84956 - phase * 3.0)
+        taper = torch.clamp(1.0 - 0.52 * (bar_abs ** 1.4), 0.18, 1.0)
+        bar_h = (0.08 + 0.58 * (h1 * 0.42 + h2 * 0.38 + h3 * 0.20) * taper)
+        y_floor = 0.20
+        dy_up = y_floor - yy
+        dy_dn = yy - y_floor
+        # Soft anti-aliased vertical capsule bar (upper)
+        x_edge = torch.exp(-((torch.clamp(dx - bw, min=0.0)) ** 2) / 0.00018) * inside_x
+        y_up_mask = torch.clamp(dy_up * 110.0, 0.0, 1.0) * torch.exp(-((torch.clamp(dy_up - bar_h, min=0.0)) ** 2) / 0.00045)
+        bar_body = x_edge * y_up_mask
+        # Wide soft bar aura halo
+        halo = torch.exp(-((torch.clamp(dx - bw, min=0.0)) ** 2) / 0.0022) * torch.clamp((bar_h + 0.06 - dy_up) * 8.0, 0.0, 1.0) * (dy_up >= -0.02).float() * inside_x
+        # Glossy mirror reflection (lower, faded)
+        y_dn_mask = torch.clamp(dy_dn * 110.0, 0.0, 1.0) * torch.exp(-((torch.clamp(dy_dn - bar_h * 0.45, min=0.0)) ** 2) / 0.0008) * torch.exp(-torch.clamp(dy_dn, min=0.0) * 5.2)
+        refl = x_edge * y_dn_mask * 0.42
+        col = _mix3(c0, c1, c2, torch.clamp(bar_pos * 0.72 + (1.0 - torch.clamp(dy_up / 0.65, 0.0, 1.0)) * 0.28, 0.0, 1.0))
+        img += col * (bar_body * 0.92 + halo * 0.24 + refl).unsqueeze(-1)
+        # Bright glowing white cap on top of each bar
+        cap = x_edge * torch.exp(-((dy_up - bar_h) ** 2) / 0.00018)
+        img += (cap * 0.75).unsqueeze(-1)
+        # Crisp glowing mirror floor line
+        floor_line = torch.exp(-((yy - y_floor) ** 2) / 0.000045) * inside_x
+        img += (floor_line * 0.65).unsqueeze(-1)
+
+    elif style == "wave_radial_spectrum":
+        # 60 smooth glowing radial soundwave beams wrapping seamlessly around center
+        r = torch.sqrt(xx * xx + yy * yy + 1e-6)
+        ang = torch.atan2(yy, xx)  # [-pi, pi]
+        r0 = 0.40
+        n_beams = 60.0
+        a_norm = (ang + math.pi) / (2.0 * math.pi)  # [0, 1]
+        b_idx = torch.floor(a_norm * n_beams)
+        b_ang = (b_idx + 0.5) / n_beams * (2.0 * math.pi) - math.pi
+        d_ang = torch.abs(ang - b_ang)
+        d_ang = torch.minimum(d_ang, (2.0 * math.pi) - d_ang)
+        arc_dist = d_ang * r
+        # Periodic integer harmonics guarantee zero seam at +/- pi!
+        w_amp = (
+            0.5
+            + 0.25 * torch.cos(b_ang * 4.0 + phase * 2.0)
+            + 0.15 * torch.sin(b_ang * 6.0 - phase * 3.0)
+            + 0.10 * torch.cos(b_ang * 2.0 + phase)
+        )
+        beam_len = 0.06 + 0.34 * torch.clamp(w_amp, 0.0, 1.0)
+        bw = 0.011 + 0.004 * w_amp
+        tang = torch.exp(-((torch.clamp(arc_dist - bw * 0.55, min=0.0)) ** 2) / 0.000085)
+        r_out = r - r0
+        rad_out = torch.clamp(r_out * 90.0, 0.0, 1.0) * torch.exp(-((torch.clamp(r_out - beam_len, min=0.0)) ** 2) / 0.00055)
+        r_in = r0 - r
+        rad_in = torch.clamp(r_in * 90.0, 0.0, 1.0) * torch.exp(-((torch.clamp(r_in - beam_len * 0.30, min=0.0)) ** 2) / 0.00055)
+        ring = torch.exp(-((r - r0) ** 2) / 0.00018)
+        ring_halo = torch.exp(-((r - r0) ** 2) / 0.0065)
+        col = _mix3(c0, c1, c2, torch.clamp(0.5 + 0.5 * torch.sin(ang + phase), 0.0, 1.0))
+        img += col * (tang * (rad_out * 0.95 + rad_in * 0.55) + ring_halo * 0.26).unsqueeze(-1)
+        img += (ring * 0.85 + tang * torch.exp(-((r_out - beam_len) ** 2) / 0.00025) * 0.52).unsqueeze(-1)
+
+    elif style == "wave_mirror_horizon":
+        # Ultra-sleek symmetrical vertical soundwave bars + luminous center axis
+        x_span = 1.56
+        u_x = xx / x_span
+        env_x = torch.exp(-(u_x * u_x) * 1.45)
+        env_h = (
+            0.035
+            + 0.42
+            * env_x
+            * (
+                0.42
+                + 0.34 * torch.abs(torch.sin(xx * 3.1 - phase * 2.0))
+                + 0.24 * torch.abs(torch.cos(xx * 5.6 + phase * 1.0))
+            )
+        )
+        # Fine crisp glowing soundwave lines (100% analytical anti-aliased)
+        needles = torch.pow(0.5 + 0.5 * torch.cos(xx * 46.0), 3.0)
+        abs_y = torch.abs(yy)
+        inside_y = torch.exp(-((torch.clamp(abs_y - env_h, min=0.0)) ** 2) / 0.00038)
+        soft_fill = torch.exp(-(abs_y * abs_y) / (2.0 * (env_h * 0.58 + 0.01) ** 2)) * 0.38
+        crest = torch.exp(-((abs_y - env_h) ** 2) / 0.00018)
+        axis = torch.exp(-(yy * yy) / 0.000042) * env_x
+        col = _mix3(c0, c1, c2, torch.clamp(0.5 + 0.5 * u_x, 0.0, 1.0))
+        img += col * (needles * inside_y * 0.85 + soft_fill + crest * 0.65).unsqueeze(-1)
+        img += (axis * 0.92 + crest * 0.28).unsqueeze(-1)
+
+    elif style == "wave_plasma_hills":
+        # 4 overlapping translucent soundwave mountain envelopes (mirrored top/bottom)
+        u_x = xx / 1.52
+        env_x = torch.exp(-(u_x * u_x) * 1.25)
+        abs_y = torch.abs(yy)
+        for i in range(4):
+            fi = i / 3.0
+            h_curve = (
+                (0.14 + 0.34 * (1.0 - fi * 0.22))
+                * env_x
+                * (
+                    0.50
+                    + 0.30 * torch.sin(xx * (2.6 + i * 0.8) - phase * (1 if i % 2 == 0 else -2) + i * 1.3)
+                    + 0.20 * torch.cos(xx * (4.4 + i * 1.1) + phase * 2.0 + i * 0.9)
+                )
+            )
+            h_curve = torch.clamp(h_curve, min=0.02)
+            fill = torch.clamp((h_curve - abs_y) * 28.0, 0.0, 1.0) * (0.28 + 0.45 * torch.exp(-((h_curve - abs_y) ** 2) / 0.018))
+            edge = torch.exp(-((abs_y - h_curve) ** 2) / 0.00022)
+            col = _mix3(c0, c1, c2, torch.clamp(fi * 0.72 + 0.28 * (0.5 + 0.5 * u_x), 0.0, 1.0))
+            img += col * (fill * 0.42 + edge * 0.82).unsqueeze(-1)
+            img += (edge * 0.26).unsqueeze(-1)
+
+    elif style == "wave_twin_ribbon":
+        # Braided stereo counter-phase ribbons + analytical crest sparkles (zero Python loops!)
+        u_x = xx / 1.52
+        env_x = torch.exp(-(u_x * u_x) * 1.30)
+        for side in (-1.0, 1.0):
+            amp = 0.28 * (0.65 + 0.35 * math.sin(phase + (0.0 if side > 0 else math.pi)))
+            y_r = side * amp * env_x * torch.sin(xx * 3.8 - phase * (2.0 * side))
+            d1 = yy - y_r
+            y_r2 = side * amp * 0.62 * env_x * torch.cos(xx * 5.2 + phase * side)
+            d2 = yy - y_r2
+            glow1 = torch.exp(-(d1 * d1) / 0.0012)
+            core1 = torch.exp(-(d1 * d1) / 0.000045)
+            glow2 = torch.exp(-(d2 * d2) / 0.00095)
+            core2 = torch.exp(-(d2 * d2) / 0.000040)
+            col1 = c0 if side > 0 else c2
+            col2 = c1
+            img += col1 * (glow1 * 0.52 + core1 * 0.48).unsqueeze(-1)
+            img += col2 * (glow2 * 0.42 + core2 * 0.36).unsqueeze(-1)
+            img += ((core1 + core2) * 0.42).unsqueeze(-1)
+            # Vectorized crest micro-sparks
+            sparks = torch.pow(torch.clamp(torch.cos(xx * 14.0 - phase * 2.0 * side), 0.0, 1.0), 18.0) * torch.exp(-(d1 * d1) / 0.00032) * env_x
+            img += (sparks * 1.15).unsqueeze(-1)
+
+    elif style == "aurora_ribbon_3d":
         # 5 silky analytical volumetric aurora silk curtains with soft Gaussian sheets
         for i in range(5):
             fi = i / 4.0
@@ -442,26 +651,34 @@ export function generate3dOverlayNotebookJson(): string {
     'print(f"✅ พร้อมใช้งาน! CUDA Shader Engine on {ov3d.GPU_NAME} | โฟลเดอร์ปลายทาง: {OUTPUT_DIR}")\n',
   ];
 
-  const cellRender = [
-    '#@title 2) เลือกสไตล์ 3D Volumetric Shader แล้วกด ▶ Run เพื่อเจนเก็บลง Google Drive\n',
-    'STYLE = "aurora_ribbon_3d" #@param ["aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
+    const cellRender = [
+    '#@title 2) เลือกชุดคลื่นเสียง/แสง 3D แล้วกด ▶ Run เพื่อเจนเก็บลง Google Drive\n',
+    'PACK = "waveform_6_styles" #@param ["waveform_6_styles", "ambient_6_styles", "single_style"]\n',
+    'STYLE = "wave_silk_pulse" #@param ["wave_silk_pulse", "wave_3d_eq_bars", "wave_radial_spectrum", "wave_mirror_horizon", "wave_plasma_hills", "wave_twin_ribbon", "aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
     'PALETTE = "aurora_cyan" #@param ["aurora_cyan", "sunset_gold", "midnight_violet", "cyber_magenta", "emerald_ice"]\n',
     'RESOLUTION = "1920x1080 (16:9)" #@param ["1920x1080 (16:9)", "1080x1080 (1:1)", "1080x1920 (9:16)"]\n',
     'FPS = 60 #@param [30, 60] {type:"raw"}\n',
     'LOOP_SEC = 10 #@param {type:"slider", min:6, max:20, step:2}\n',
     'GLOW = 1.0 #@param {type:"slider", min:0.4, max:1.8, step:0.1}\n',
     'FORMAT = "mp4_screen" #@param ["mp4_screen", "webm_alpha"]\n',
-    'BATCH_ALL_6_STYLES = True #@param {type:"boolean"}\n',
     '\n',
     'import os\n',
     'import overlay_3d_engine as ov3d\n',
     '\n',
     'w, h = ov3d.RESOLUTION_MAP[RESOLUTION]\n',
     'ext = "webm" if FORMAT == "webm_alpha" else "mp4"\n',
-    'targets = ov3d.STYLE_KEYS if BATCH_ALL_6_STYLES else [STYLE]\n',
+    'if PACK == "waveform_6_styles":\n',
+    '    targets = ov3d.WAVE_STYLE_KEYS\n',
+    '    prefix = "wave3d"\n',
+    'elif PACK == "ambient_6_styles":\n',
+    '    targets = ov3d.STYLE_KEYS\n',
+    '    prefix = "shader3d"\n',
+    'else:\n',
+    '    targets = [STYLE]\n',
+    '    prefix = "wave3d" if STYLE in ov3d.WAVE_STYLE_KEYS else "shader3d"\n',
     '\n',
     'for st in targets:\n',
-    '    fname = f"shader3d_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}"\n',
+    '    fname = f"{prefix}_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}"\n',
     '    out_path = os.path.join(OUTPUT_DIR, fname)\n',
     '    ov3d.render_overlay_clip(\n',
     '        style=st,\n',
@@ -475,7 +692,7 @@ export function generate3dOverlayNotebookJson(): string {
     '        output_format=FORMAT,\n',
     '    )\n',
     '\n',
-    'print("\\n🎉 เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วกดปุ่ม \\"✦ ใช้เป็น 3D Overlay\\" ได้เลยครับ!")\n',
+    'print("\\n🎉 เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วค้นหา \\"wave3d_\\" กด \\"✦ ใช้เป็น 3D Overlay\\" ได้เลยครับ!")\n',
   ];
 
   const notebook = {
