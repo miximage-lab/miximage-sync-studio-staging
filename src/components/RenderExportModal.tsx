@@ -39,6 +39,7 @@ import {
   FitMode,
   FpsOption,
   MediaInputType,
+  Overlay3dConfig,
   VideoLoopMode,
   WaveformColorMix,
   WaveformLayoutConfig,
@@ -90,6 +91,9 @@ export interface RenderExportModalProps {
   colorMix: WaveformColorMix;
   bassIntensity: number;
   waveformLayout: WaveformLayoutConfig;
+  overlayVideoSrc?: string | null;
+  overlayVideoDuration?: number;
+  overlayConfig?: Overlay3dConfig;
   driveNeedsAuth?: boolean;
   driveAccessToken?: string | null;
   driveIsSigningIn?: boolean;
@@ -136,6 +140,9 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
   colorMix,
   bassIntensity,
   waveformLayout,
+  overlayVideoSrc = null,
+  overlayVideoDuration = 10,
+  overlayConfig,
   driveNeedsAuth = true,
   driveAccessToken = null,
   driveIsSigningIn = false,
@@ -536,6 +543,9 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
     let loopSampler: LoopBlobFrameSampler | null = null;
     let exportVideoEl: HTMLVideoElement | null = null;
     let extractedBlobs: Blob[] | null = null;
+    let overlaySampler: LoopBlobFrameSampler | null = null;
+    let exportOverlayEl: HTMLVideoElement | null = null;
+    let extractedOverlayBlobs: Blob[] | null = null;
 
     try {
       if (videoUrl) {
@@ -554,9 +564,19 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       setProgressPct(0);
       setStatusText('กำลังเตรียมข้อมูลคลื่นความถี่เบสและตัวเข้ารหัส MP4...');
 
+      const isOverlayActive = Boolean(
+        overlayConfig?.enabled && overlayVideoSrc && overlayConfig.opacity > 0.005
+      );
       const normalizedColab = saveColabUrl(colabUrl);
       const shouldTryColab =
-        engineMode === 'colab' || (engineMode === 'auto' && Boolean(normalizedColab));
+        !isOverlayActive &&
+        (engineMode === 'colab' || (engineMode === 'auto' && Boolean(normalizedColab)));
+
+      if (isOverlayActive && engineMode !== 'local') {
+        setFallbackNotice(
+          'เปิดใช้ 3D Overlay อยู่ — ระบบใช้โหมดเรนเดอร์บนเครื่อง (WebCodecs) เพื่อซ้อนเลเยอร์ 3D / Alpha ให้ตรงกับพรีวิว 100%'
+        );
+      }
 
       if (shouldTryColab) {
         if (!normalizedColab) {
@@ -699,6 +719,33 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
         surface = createRenderSurface(imageEl!, outW, outH, fitMode);
       }
 
+      // Prepare optional 3D Overlay loop frames (keep raw video element for WebM Alpha!)
+      let activeOverlayDur = Math.max(0.1, overlayVideoDuration);
+      if (isOverlayActive && overlayVideoSrc && overlayConfig) {
+        const needsAlphaChannel = overlayConfig.blendMode === 'normal';
+        if (!needsAlphaChannel && activeOverlayDur <= 20) {
+          setStatusText('กำลังเตรียมเฟรม 3D Overlay Loop (0%)...');
+          const ovCache = await extractVideoLoopFrames({
+            videoUrl: overlayVideoSrc,
+            fps: renderFps,
+            maxDim: Math.max(outW, outH),
+            quality: 0.9,
+            signal: controller.signal,
+            onProgress: (pct) => {
+              setStatusText(`กำลังเตรียมเฟรม 3D Overlay Loop (${pct}%)...`);
+            },
+          });
+          activeOverlayDur = ovCache.duration;
+          extractedOverlayBlobs = ovCache.blobs;
+          overlaySampler = createLoopBlobFrameSampler(ovCache);
+        } else {
+          setStatusText('กำลังโหลดคลิป 3D Overlay (รองรับพื้นใส Alpha)...');
+          const loadedOv = await loadVideoElementFromUrl(overlayVideoSrc);
+          exportOverlayEl = loadedOv.video;
+          activeOverlayDur = loadedOv.duration;
+        }
+      }
+
       const renderCanvas = document.createElement('canvas');
       renderCanvas.width = outW;
       renderCanvas.height = outH;
@@ -710,7 +757,10 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       const specTrailNear = new Float32Array(64);
       const animMode = waveformLayout.animationMode ?? 'spectrum';
       const trailAmt = waveformLayout.trailAmount ?? 0.4;
-      const renderFrameAt = (sec: number) => {
+      const renderFrameAt = (
+        sec: number,
+        ovInput?: { source: CanvasImageSource; srcW: number; srcH: number }
+      ) => {
         const songPos = clampedStartTime + sec;
         const audioSec =
           songPos <= dsp.durationSec ? songPos : songPos % (dsp.durationSec || 16);
@@ -750,36 +800,68 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
           showWaveform,
           progress,
           audioSec,
-          trailSpecs
+          trailSpecs,
+          ovInput && overlayConfig
+            ? {
+                source: ovInput.source,
+                srcW: ovInput.srcW,
+                srcH: ovInput.srcH,
+                config: overlayConfig,
+              }
+            : undefined
         );
       };
       const drawFrameAt = (sec: number): void | Promise<void> => {
-        if (mediaType !== 'video') {
+        if (mediaType !== 'video' && !isOverlayActive) {
           renderFrameAt(sec);
           return;
         }
 
         return (async () => {
-          const { videoTime } = mapTimelineToVideoTime(
-            sec,
-            activeVideoDur,
-            videoLoopMode,
-            videoSpeed
-          );
-          if (loopSampler) {
-            const bitmap = await loopSampler.getBitmapAtVideoTime(videoTime);
-            updateRenderSurfaceBase(surface, bitmap, bitmap.width, bitmap.height, fitMode);
-          } else if (exportVideoEl) {
-            await seekVideoToTime(exportVideoEl, videoTime);
-            updateRenderSurfaceBase(
-              surface,
-              exportVideoEl,
-              exportVideoEl.videoWidth || outW,
-              exportVideoEl.videoHeight || outH,
-              fitMode
+          if (mediaType === 'video') {
+            const { videoTime } = mapTimelineToVideoTime(
+              sec,
+              activeVideoDur,
+              videoLoopMode,
+              videoSpeed
             );
+            if (loopSampler) {
+              const bitmap = await loopSampler.getBitmapAtVideoTime(videoTime);
+              updateRenderSurfaceBase(surface, bitmap, bitmap.width, bitmap.height, fitMode);
+            } else if (exportVideoEl) {
+              await seekVideoToTime(exportVideoEl, videoTime);
+              updateRenderSurfaceBase(
+                surface,
+                exportVideoEl,
+                exportVideoEl.videoWidth || outW,
+                exportVideoEl.videoHeight || outH,
+                fitMode
+              );
+            }
           }
-          renderFrameAt(sec);
+
+          let ovInput: { source: CanvasImageSource; srcW: number; srcH: number } | undefined;
+          if (isOverlayActive && overlayConfig) {
+            const { videoTime: ovTime } = mapTimelineToVideoTime(
+              sec,
+              activeOverlayDur,
+              overlayConfig.loopMode,
+              overlayConfig.speed
+            );
+            if (overlaySampler) {
+              const ovBmp = await overlaySampler.getBitmapAtVideoTime(ovTime);
+              ovInput = { source: ovBmp, srcW: ovBmp.width, srcH: ovBmp.height };
+            } else if (exportOverlayEl) {
+              await seekVideoToTime(exportOverlayEl, ovTime);
+              ovInput = {
+                source: exportOverlayEl,
+                srcW: exportOverlayEl.videoWidth || outW,
+                srcH: exportOverlayEl.videoHeight || outH,
+              };
+            }
+          }
+
+          renderFrameAt(sec, ovInput);
         })();
       };
 
@@ -870,13 +952,22 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       }
     } finally {
       loopSampler?.dispose();
+      overlaySampler?.dispose();
       if (extractedBlobs) {
         extractedBlobs.length = 0;
+      }
+      if (extractedOverlayBlobs) {
+        extractedOverlayBlobs.length = 0;
       }
       if (exportVideoEl) {
         exportVideoEl.pause();
         exportVideoEl.removeAttribute('src');
         exportVideoEl.load();
+      }
+      if (exportOverlayEl) {
+        exportOverlayEl.pause();
+        exportOverlayEl.removeAttribute('src');
+        exportOverlayEl.load();
       }
       abortControllerRef.current = null;
     }

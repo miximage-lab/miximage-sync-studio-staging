@@ -3,19 +3,27 @@ import {
   Activity,
   ArrowLeftRight,
   Clock,
+  Download,
+  ExternalLink,
   EyeOff,
   Film,
   HardDrive,
   ImagePlus,
+  Layers,
   Music2,
   Repeat,
   RotateCcw,
   Sliders,
   Sparkles,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  COLAB_3D_OVERLAY_NOTEBOOK_URL,
+  generate3dOverlayNotebookJson,
+} from '../engine/colab3dOverlay';
 import {
   ASPECT_RATIOS,
   AspectRatioKey,
@@ -29,6 +37,8 @@ import {
   MV_AESTHETIC_PRESETS,
   MediaInputType,
   MvAestheticPreset,
+  OVERLAY_BLEND_MODES,
+  Overlay3dConfig,
   SUPPORTED_AUDIO_EXTENSIONS,
   SUPPORTED_IMAGE_EXTENSIONS,
   SUPPORTED_VIDEO_EXTENSIONS,
@@ -39,8 +49,10 @@ import {
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
+  clampOverlay3dConfig,
   clampWaveformLayout,
   formatTime,
+  getDefaultOverlay3dConfig,
   getThemeColorMix,
   resolveAudioTrimRange,
 } from '../engine/presets';
@@ -94,6 +106,13 @@ interface ControlRailProps {
   onResetWaveformLayout: () => void;
   onApplyMvPreset?: (preset: MvAestheticPreset) => void;
   onOpenGoogleDrive?: () => void;
+  overlayVideoName?: string | null;
+  overlayVideoDuration?: number;
+  overlayConfig?: Overlay3dConfig;
+  overlayError?: string | null;
+  onUploadOverlayVideo?: (file: File) => void;
+  onClearOverlayVideo?: () => void;
+  onChangeOverlayConfig?: (next: Overlay3dConfig) => void;
   children?: React.ReactNode;
 }
 
@@ -150,12 +169,35 @@ export const ControlRail = React.memo<ControlRailProps>(({
   onResetWaveformLayout,
   onApplyMvPreset,
   onOpenGoogleDrive,
+  overlayVideoName = null,
+  overlayVideoDuration = 0,
+  overlayConfig,
+  overlayError = null,
+  onUploadOverlayVideo,
+  onClearOverlayVideo,
+  onChangeOverlayConfig,
   children,
 }) => {
   const imgInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const overlayInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const lastNonZeroBassRef = useRef<number>(bassIntensity > 0 ? bassIntensity : 1.0);
+
+  const activeOverlayCfg = overlayConfig ?? getDefaultOverlay3dConfig();
+  const updateOverlay = (patch: Partial<Overlay3dConfig>) => {
+    onChangeOverlayConfig?.(clampOverlay3dConfig({ ...activeOverlayCfg, ...patch }));
+  };
+  const handleDownload3dOverlayNotebook = () => {
+    const json = generate3dOverlayNotebookJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'MixImage_3D_Overlay_Generator.ipynb';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const updateLayout = (patch: Partial<WaveformLayoutConfig>) => {
     onChangeWaveformLayout(clampWaveformLayout({ ...waveformLayout, ...patch }));
@@ -620,6 +662,252 @@ export const ControlRail = React.memo<ControlRailProps>(({
         <>
           <hr className="metal-divider" />
           {children}
+        </>
+      )}
+
+      {/* 1.5 Optional 3D Overlay Loop Library (Google Drive / Colab GPU) */}
+      {onUploadOverlayVideo && onChangeOverlayConfig && (
+        <>
+          <hr className="metal-divider" />
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs sm:text-sm font-bold text-engraved flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>✦ 3D Overlay Loop (คลัง Drive / Colab)</span>
+              </h2>
+              {overlayVideoName && (
+                <button
+                  type="button"
+                  onClick={() => updateOverlay({ enabled: !activeOverlayCfg.enabled })}
+                  aria-pressed={activeOverlayCfg.enabled}
+                  className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold transition-all ${
+                    activeOverlayCfg.enabled ? 'metal-btn-active' : 'metal-btn-3d'
+                  }`}
+                >
+                  {activeOverlayCfg.enabled ? 'เปิดซ้อนอยู่' : 'ปิดไว้'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => overlayInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl metal-btn-3d text-[11px] font-semibold whitespace-nowrap"
+              >
+                <Upload className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{overlayVideoName ? 'เปลี่ยนไฟล์ Overlay' : 'เลือกคลิป .MP4/.WebM'}</span>
+              </button>
+              <input
+                ref={overlayInputRef}
+                type="file"
+                aria-label="อัปโหลดคลิป 3D Overlay Loop"
+                accept={SUPPORTED_VIDEO_EXTENSIONS.join(',')}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onUploadOverlayVideo(f);
+                  e.target.value = '';
+                }}
+              />
+              {onOpenGoogleDrive && (
+                <button
+                  type="button"
+                  onClick={onOpenGoogleDrive}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl metal-btn-3d text-[11px] font-semibold whitespace-nowrap"
+                >
+                  <HardDrive className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>ดึงจาก Drive</span>
+                </button>
+              )}
+              {overlayVideoName && onClearOverlayVideo && (
+                <button
+                  type="button"
+                  onClick={onClearOverlayVideo}
+                  aria-label="ลบคลิป 3D Overlay ออก"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl metal-btn-3d text-[11px] font-semibold text-rose-900 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>ลบ</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <a
+                href={COLAB_3D_OVERLAY_NOTEBOOK_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl metal-btn-active text-[10.5px] font-bold whitespace-nowrap"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>เปิด Colab เจน 3D Overlay เก็บ Drive</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleDownload3dOverlayNotebook}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl metal-btn-3d text-[10.5px] font-semibold whitespace-nowrap"
+              >
+                <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>.ipynb</span>
+              </button>
+            </div>
+
+            {overlayError && (
+              <p role="alert" className="text-[11px] font-medium text-rose-900">
+                {overlayError}
+              </p>
+            )}
+
+            {overlayVideoName ? (
+              <div className="metal-well-3d rounded-xl p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-engraved truncate">
+                    ซ้อนอยู่: {overlayVideoName}
+                  </span>
+                  <span className="font-mono text-engraved-sub shrink-0">
+                    {formatTime(overlayVideoDuration)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  {OVERLAY_BLEND_MODES.map((bm) => {
+                    const active = activeOverlayCfg.blendMode === bm.key;
+                    return (
+                      <button
+                        key={bm.key}
+                        type="button"
+                        title={bm.description}
+                        onClick={() => updateOverlay({ blendMode: bm.key })}
+                        aria-pressed={active}
+                        className={`px-1.5 py-1 rounded-lg text-[10.5px] font-semibold truncate transition-all ${
+                          active ? 'metal-btn-active' : 'metal-btn-3d'
+                        }`}
+                      >
+                        {bm.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updateOverlay({ loopMode: 'repeat' })}
+                      aria-pressed={activeOverlayCfg.loopMode === 'repeat'}
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold ${
+                        activeOverlayCfg.loopMode === 'repeat' ? 'metal-btn-active' : 'metal-btn-3d'
+                      }`}
+                    >
+                      วนซ้ำ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateOverlay({ loopMode: 'pingpong' })}
+                      aria-pressed={activeOverlayCfg.loopMode === 'pingpong'}
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold ${
+                        activeOverlayCfg.loopMode === 'pingpong' ? 'metal-btn-active' : 'metal-btn-3d'
+                      }`}
+                    >
+                      ไป-กลับ
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updateOverlay({ fitMode: 'cover' })}
+                      aria-pressed={activeOverlayCfg.fitMode === 'cover'}
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold ${
+                        activeOverlayCfg.fitMode === 'cover' ? 'metal-btn-active' : 'metal-btn-3d'
+                      }`}
+                    >
+                      เต็มกรอบ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateOverlay({ fitMode: 'center' })}
+                      aria-pressed={activeOverlayCfg.fitMode === 'center'}
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold ${
+                        activeOverlayCfg.fitMode === 'center' ? 'metal-btn-active' : 'metal-btn-3d'
+                      }`}
+                    >
+                      พอดีกลาง
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1.5">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <label htmlFor="ov-opacity" className="text-engraved-sub font-semibold">
+                        โปร่งแสง
+                      </label>
+                      <span className="font-mono tabular-nums font-bold text-engraved">
+                        {Math.round(activeOverlayCfg.opacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="ov-opacity"
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={activeOverlayCfg.opacity}
+                      onChange={(e) => updateOverlay({ opacity: parseFloat(e.target.value) })}
+                      className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <label htmlFor="ov-scale" className="text-engraved-sub font-semibold">
+                        ขนาด
+                      </label>
+                      <span className="font-mono tabular-nums font-bold text-engraved">
+                        {Math.round(activeOverlayCfg.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="ov-scale"
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={activeOverlayCfg.scale}
+                      onChange={(e) => updateOverlay({ scale: parseFloat(e.target.value) })}
+                      className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <label htmlFor="ov-speed" className="text-engraved-sub font-semibold">
+                        ความเร็ว
+                      </label>
+                      <span className="font-mono tabular-nums font-bold text-engraved">
+                        {activeOverlayCfg.speed.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      id="ov-speed"
+                      type="range"
+                      min={0.25}
+                      max={2.5}
+                      step={0.05}
+                      value={activeOverlayCfg.speed}
+                      onChange={(e) => updateOverlay({ speed: parseFloat(e.target.value) })}
+                      className="w-full h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[10.5px] text-engraved-sub leading-relaxed">
+                สร้างคลิปแสง/คลื่น 3D วนลูป 60fps บน Colab เก็บไว้ที่{' '}
+                <span className="font-mono text-engraved">MyDrive/MixImage_3D_Overlays</span>{' '}
+                แล้วเลือกมาซ้อนใต้คลื่นเสียงซิงก์เพลงจริงได้ทุกเพลง
+              </p>
+            )}
+          </div>
         </>
       )}
 

@@ -3,6 +3,7 @@ import {
   COLOR_THEMES,
   ColorThemeKey,
   FitMode,
+  Overlay3dConfig,
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
@@ -410,10 +411,18 @@ export interface WaveformTrailSpec {
   alpha: number;
 }
 
+export interface OverlayFrameInput {
+  source: CanvasImageSource;
+  srcW: number;
+  srcH: number;
+  config: Overlay3dConfig;
+}
+
 /**
  * Renders a single frame onto `targetCtx`:
  * 1) Background Artwork = Bass-Sync Physics (20Hz-150Hz Sub-bass & Kick Onset Zoom/Bloom ONLY)
- * 2) Foreground Waveform = 26 Styles synced 100% to Spectrum, Timeline, or Recorder-style
+ * 2) Optional 3D Overlay Loop (from Drive / local MP4 Screen or WebM Alpha)
+ * 3) Foreground Waveform = 26 Styles synced 100% to Spectrum, Timeline, or Recorder-style
  *    with Catmull-Rom Cubic Splines, Deterministic Afterimage Trails, and tunable Glow/Smoothness.
  */
 export function renderStudioFrame(
@@ -431,7 +440,8 @@ export function renderStudioFrame(
   showWaveform = true,
   playbackProgress = 1,
   timeSec = 0,
-  trailSpecs?: ReadonlyArray<WaveformTrailSpec>
+  trailSpecs?: ReadonlyArray<WaveformTrailSpec>,
+  overlayFrame?: OverlayFrameInput
 ): void {
   const { width: w, height: h, baseCanvas, overlayCanvas, glowCanvas, workCanvas } = surface;
   const theme = COLOR_THEMES[themeKey] ?? COLOR_THEMES.cyberpunk;
@@ -475,6 +485,33 @@ export function renderStudioFrame(
     }
   }
   targetCtx.restore();
+
+  // 1.5 Optional 3D Overlay Loop Layer (Screen / Add / Alpha WebM) underneath the live audio waveform
+  if (
+    overlayFrame &&
+    overlayFrame.config.enabled &&
+    overlayFrame.config.opacity > 0.005 &&
+    overlayFrame.srcW > 0 &&
+    overlayFrame.srcH > 0
+  ) {
+    const ovCfg = overlayFrame.config;
+    const ovGeom = computeFitGeometry(overlayFrame.srcW, overlayFrame.srcH, w, h);
+    const box = ovCfg.fitMode === 'center' ? ovGeom.contain : ovGeom.cover;
+    const ovScale = Math.min(2.0, Math.max(0.5, ovCfg.scale));
+    targetCtx.save();
+    targetCtx.globalCompositeOperation =
+      ovCfg.blendMode === 'normal'
+        ? 'source-over'
+        : ovCfg.blendMode === 'lighter'
+          ? 'lighter'
+          : 'screen';
+    targetCtx.globalAlpha = Math.min(1.0, Math.max(0.0, ovCfg.opacity));
+    targetCtx.translate(w / 2, h / 2);
+    targetCtx.scale(ovScale, ovScale);
+    targetCtx.translate(-w / 2, -h / 2);
+    targetCtx.drawImage(overlayFrame.source, box.x, box.y, box.w, box.h);
+    targetCtx.restore();
+  }
 
   if (!showWaveform || wfLayout.opacity <= 0.001) {
     return;

@@ -23,12 +23,14 @@ import {
   FpsOption,
   MediaInputType,
   MvAestheticPreset,
+  Overlay3dConfig,
   VideoAudioMode,
   VideoLoopMode,
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
   clampWaveformLayout,
+  getDefaultOverlay3dConfig,
   getDefaultWaveformLayout,
   getThemeColorMix,
   resolveAudioTrimRange,
@@ -143,6 +145,17 @@ function StudioWorkspace() {
   const [isExtractingVideoAudio, setIsExtractingVideoAudio] = useState<boolean>(false);
   const [videoAudioError, setVideoAudioError] = useState<string | null>(null);
 
+  // Optional 3D Overlay Loop state (from Google Drive / local MP4 Screen or WebM Alpha)
+  const [overlayVideoName, setOverlayVideoName] = useState<string | null>(null);
+  const [overlayVideoSrc, setOverlayVideoSrc] = useState<string | null>(null);
+  const [overlayVideoDuration, setOverlayVideoDuration] = useState<number>(0);
+  const [overlayVideoEl, setOverlayVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [overlayConfig, setOverlayConfig] = useState<Overlay3dConfig>(() =>
+    getDefaultOverlay3dConfig()
+  );
+  const [overlayError, setOverlayError] = useState<string | null>(null);
+  const overlayVideoUrlRef = useRef<string | null>(null);
+
   // Render trim & length state (starts at 0, full song by default)
   const [startTime, setStartTime] = useState<number>(0);
   const [customDuration, setCustomDuration] = useState<number | null>(null);
@@ -230,6 +243,9 @@ function StudioWorkspace() {
     dspResult,
     waveformLayout,
     showWaveform,
+    overlayVideoEl,
+    overlayVideoDuration,
+    overlayConfig,
   });
 
   paramsRef.current = {
@@ -247,6 +263,9 @@ function StudioWorkspace() {
     dspResult,
     waveformLayout,
     showWaveform,
+    overlayVideoEl,
+    overlayVideoDuration,
+    overlayConfig,
   };
 
   const customImgUrlRef = useRef<string | null>(null);
@@ -425,6 +444,7 @@ function StudioWorkspace() {
       clearPreviewVideoCache();
       if (customImgUrlRef.current) URL.revokeObjectURL(customImgUrlRef.current);
       if (customVideoUrlRef.current) URL.revokeObjectURL(customVideoUrlRef.current);
+      if (overlayVideoUrlRef.current) URL.revokeObjectURL(overlayVideoUrlRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
@@ -462,6 +482,9 @@ function StudioWorkspace() {
         bassIntensity: bInt,
         waveformLayout: wfLayout,
         showWaveform: isWfVisible,
+        overlayVideoEl: ovEl,
+        overlayVideoDuration: ovDur,
+        overlayConfig: ovCfg,
       } = paramsRef.current;
       if (!canvas || !surface || !dsp) return { bassVal: 0, onsetFlux: 0 };
 
@@ -569,6 +592,44 @@ function StudioWorkspace() {
             })
           : undefined;
 
+      let overlayFrameInput;
+      if (ovEl && ovCfg.enabled && ovCfg.opacity > 0.005) {
+        const { videoTime: ovTime, isReverse: ovRev } = mapTimelineToVideoTime(
+          timeSec,
+          ovDur,
+          ovCfg.loopMode,
+          ovCfg.speed
+        );
+        if (playStateRef.current.isPlaying && !ovRev) {
+          if (Math.abs(ovEl.playbackRate - ovCfg.speed) > 0.01) {
+            ovEl.playbackRate = ovCfg.speed;
+          }
+          if (ovEl.paused) {
+            ovEl.play().catch(() => {});
+          }
+          if (!ovEl.seeking && Math.abs(ovEl.currentTime - ovTime) > 0.22) {
+            ovEl.currentTime = ovTime;
+          }
+        } else {
+          if (!ovEl.paused) ovEl.pause();
+          if (!ovEl.seeking && Math.abs(ovEl.currentTime - ovTime) > 0.03) {
+            ovEl.currentTime = ovTime;
+          }
+        }
+        const ovW = ovEl.videoWidth || surface.width;
+        const ovH = ovEl.videoHeight || surface.height;
+        if (ovEl.readyState >= 2) {
+          overlayFrameInput = {
+            source: ovEl,
+            srcW: ovW,
+            srcH: ovH,
+            config: ovCfg,
+          };
+        }
+      } else if (ovEl && !ovEl.paused) {
+        ovEl.pause();
+      }
+
       renderStudioFrame(
         ctx,
         surface,
@@ -584,7 +645,8 @@ function StudioWorkspace() {
         isWfVisible,
         progress,
         audioTime,
-        trailSpecs
+        trailSpecs,
+        overlayFrameInput
       );
       return { bassVal, onsetFlux };
     },
@@ -631,6 +693,9 @@ function StudioWorkspace() {
     dspResult,
     clampedStartTime,
     currentTime,
+    overlayVideoEl,
+    overlayVideoDuration,
+    overlayConfig,
     drawFrameAtTime,
   ]);
 
@@ -682,6 +747,9 @@ function StudioWorkspace() {
         stopAudioSource();
         if (paramsRef.current.loadedVideo && !paramsRef.current.loadedVideo.paused) {
           paramsRef.current.loadedVideo.pause();
+        }
+        if (paramsRef.current.overlayVideoEl && !paramsRef.current.overlayVideoEl.paused) {
+          paramsRef.current.overlayVideoEl.pause();
         }
         state.isPlaying = false;
         state.offsetSec = 0;
@@ -788,6 +856,9 @@ function StudioWorkspace() {
       if (loadedVideo && !loadedVideo.paused) {
         loadedVideo.pause();
       }
+      if (overlayVideoEl && !overlayVideoEl.paused) {
+        overlayVideoEl.pause();
+      }
       playStateRef.current.isPlaying = false;
       playStateRef.current.offsetSec = Math.min(currentPos, effectiveDuration);
       setIsPlaying(false);
@@ -799,7 +870,7 @@ function StudioWorkspace() {
           : playStateRef.current.offsetSec;
       startPlaybackAt(startAt);
     }
-  }, [dspResult, effectiveDuration, getSyncedPlaybackPos, loadedVideo, startPlaybackAt, stopAudioSource]);
+  }, [dspResult, effectiveDuration, getSyncedPlaybackPos, loadedVideo, overlayVideoEl, startPlaybackAt, stopAudioSource]);
 
   const handleRestart = useCallback(() => {
     if (playStateRef.current.isPlaying) {
@@ -1119,6 +1190,79 @@ function StudioWorkspace() {
     }));
   }, [style]);
 
+  const handleClearOverlayVideo = useCallback(() => {
+    if (overlayVideoEl) {
+      overlayVideoEl.pause();
+      overlayVideoEl.removeAttribute('src');
+      overlayVideoEl.load();
+    }
+    if (overlayVideoUrlRef.current) {
+      URL.revokeObjectURL(overlayVideoUrlRef.current);
+      overlayVideoUrlRef.current = null;
+    }
+    setOverlayVideoEl(null);
+    setOverlayVideoSrc(null);
+    setOverlayVideoName(null);
+    setOverlayVideoDuration(0);
+    setOverlayError(null);
+    setOverlayConfig((prev) => ({ ...prev, enabled: false }));
+  }, [overlayVideoEl]);
+
+  const handleUploadOverlayVideo = useCallback(
+    async (file: File) => {
+      setOverlayError(null);
+      if (overlayVideoEl) {
+        overlayVideoEl.pause();
+        overlayVideoEl.removeAttribute('src');
+        overlayVideoEl.load();
+      }
+      if (overlayVideoUrlRef.current) {
+        URL.revokeObjectURL(overlayVideoUrlRef.current);
+        overlayVideoUrlRef.current = null;
+      }
+
+      const url = URL.createObjectURL(file);
+      overlayVideoUrlRef.current = url;
+      try {
+        const { video, duration } = await loadVideoElementFromUrl(url);
+        const lower = file.name.toLowerCase();
+        const looksAlpha = lower.includes('alpha') || lower.includes('transparent');
+        setOverlayVideoEl(video);
+        setOverlayVideoSrc(url);
+        setOverlayVideoName(file.name);
+        setOverlayVideoDuration(duration);
+        setOverlayConfig((prev) => ({
+          ...prev,
+          enabled: true,
+          blendMode: looksAlpha ? 'normal' : prev.blendMode === 'normal' ? 'screen' : prev.blendMode,
+        }));
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        if (overlayVideoUrlRef.current === url) {
+          overlayVideoUrlRef.current = null;
+        }
+        setOverlayError(
+          err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์วิดีโอ 3D Overlay นี้ได้'
+        );
+      }
+    },
+    [overlayVideoEl]
+  );
+
+  useEffect(() => {
+    if (!overlayVideoEl) return;
+    const onSeeked = () => {
+      if (playStateRef.current.isPlaying || activeTab !== 'studio') return;
+      const { bassVal, onsetFlux } = drawFrameAtTime(playStateRef.current.offsetSec);
+      setCurrentBassVal(bassVal);
+      setCurrentOnsetFlux(onsetFlux);
+    };
+    overlayVideoEl.addEventListener('seeked', onSeeked);
+    return () => {
+      overlayVideoEl.removeEventListener('seeked', onSeeked);
+    };
+  }, [overlayVideoEl, activeTab, drawFrameAtTime]);
+
   const handleOpenRenderModal = useCallback(() => {
     // Pause live preview playback so export gets full GPU/CPU bandwidth
     if (playStateRef.current.isPlaying) {
@@ -1127,13 +1271,16 @@ function StudioWorkspace() {
       if (loadedVideo && !loadedVideo.paused) {
         loadedVideo.pause();
       }
+      if (overlayVideoEl && !overlayVideoEl.paused) {
+        overlayVideoEl.pause();
+      }
       playStateRef.current.isPlaying = false;
       playStateRef.current.offsetSec = Math.min(syncedPos, effectiveDuration);
       setIsPlaying(false);
       setCurrentTime(playStateRef.current.offsetSec);
     }
     setIsRenderModalOpen(true);
-  }, [effectiveDuration, getSyncedPlaybackPos, loadedVideo, stopAudioSource]);
+  }, [effectiveDuration, getSyncedPlaybackPos, loadedVideo, overlayVideoEl, stopAudioSource]);
   const handleCloseRenderModal = useCallback(() => setIsRenderModalOpen(false), []);
   const handleOpenGoogleDrive = useCallback(() => setActiveTab('drive'), []);
 
@@ -1270,6 +1417,13 @@ function StudioWorkspace() {
                 onResetWaveformLayout={handleResetWaveformLayout}
                 onApplyMvPreset={handleApplyMvPreset}
                 onOpenGoogleDrive={handleOpenGoogleDrive}
+                overlayVideoName={overlayVideoName}
+                overlayVideoDuration={overlayVideoDuration}
+                overlayConfig={overlayConfig}
+                overlayError={overlayError}
+                onUploadOverlayVideo={handleUploadOverlayVideo}
+                onClearOverlayVideo={handleClearOverlayVideo}
+                onChangeOverlayConfig={setOverlayConfig}
               />
             </div>
           </div>
@@ -1293,6 +1447,10 @@ function StudioWorkspace() {
               } else {
                 await handleUploadAudio(file);
               }
+              setActiveTab('studio');
+            }}
+            onImportOverlay={async (file) => {
+              await handleUploadOverlayVideo(file);
               setActiveTab('studio');
             }}
           />
@@ -1333,6 +1491,9 @@ function StudioWorkspace() {
         colorMix={colorMix}
         bassIntensity={bassIntensity}
         waveformLayout={waveformLayout}
+        overlayVideoSrc={overlayVideoSrc}
+        overlayVideoDuration={overlayVideoDuration}
+        overlayConfig={overlayConfig}
         driveNeedsAuth={driveNeedsAuth}
         driveAccessToken={driveAccessToken}
         driveIsSigningIn={isDriveSigningIn}

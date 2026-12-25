@@ -36,6 +36,7 @@ interface GoogleDriveViewProps {
   onSignOut: () => Promise<void>;
   onRequireReauth: () => void;
   onImportToStudio: (file: File, kind: 'image' | 'video' | 'audio') => Promise<void> | void;
+  onImportOverlay?: (file: File) => Promise<void> | void;
 }
 
 type PendingAction =
@@ -59,6 +60,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   onSignOut,
   onRequireReauth,
   onImportToStudio,
+  onImportOverlay,
 }) => {
   const [filter, setFilter] = useState<DriveMediaFilter>('all');
   const [searchText, setSearchText] = useState<string>('');
@@ -147,7 +149,10 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     }
   };
 
-  const handleImportClick = async (item: DriveFileItem, kind: 'image' | 'video' | 'audio') => {
+  const handleImportClick = async (
+    item: DriveFileItem,
+    kind: 'image' | 'video' | 'audio' | 'overlay'
+  ) => {
     if (!accessToken) {
       onRequireReauth();
       return;
@@ -157,7 +162,11 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     setStatusMsg(`กำลังดาวน์โหลด "${item.name}" เข้าสู่สตูดิโอ...`);
     try {
       const downloadedFile = await downloadDriveFileAsFile(item, accessToken);
-      await onImportToStudio(downloadedFile, kind);
+      if (kind === 'overlay' && onImportOverlay) {
+        await onImportOverlay(downloadedFile);
+      } else if (kind !== 'overlay') {
+        await onImportToStudio(downloadedFile, kind);
+      }
     } catch (err) {
       if (err instanceof Error && err.message === 'AUTH_REQUIRED') {
         onRequireReauth();
@@ -439,14 +448,27 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                                 </button>
                               )}
                               {kind === 'video' && (
-                                <button
-                                  type="button"
-                                  disabled={isRowBusy}
-                                  onClick={() => handleImportClick(item, 'video')}
-                                  className="px-2.5 py-1 rounded-lg metal-btn-active text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                                >
-                                  {isRowBusy ? 'กำลังโหลด...' : 'ใช้เป็นวิดีโอลูป'}
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isRowBusy}
+                                    onClick={() => handleImportClick(item, 'video')}
+                                    className="px-2.5 py-1 rounded-lg metal-btn-active text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    {isRowBusy ? 'กำลังโหลด...' : 'ใช้เป็นวิดีโอลูป'}
+                                  </button>
+                                  {onImportOverlay && (
+                                    <button
+                                      type="button"
+                                      disabled={isRowBusy}
+                                      onClick={() => handleImportClick(item, 'overlay')}
+                                      title="ซ้อนทับบนภาพ/วิดีโอหลัก (Screen / Add / Alpha WebM)"
+                                      className="px-2.5 py-1 rounded-lg metal-btn-3d border border-sky-700/55 text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      ✦ ใช้เป็น 3D Overlay
+                                    </button>
+                                  )}
+                                </>
                               )}
                               {kind === 'audio' && (
                                 <button

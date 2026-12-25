@@ -51,6 +51,69 @@ export type MediaInputType = 'image' | 'video';
 export type VideoLoopMode = 'repeat' | 'pingpong';
 export type VideoAudioMode = 'mute' | 'extract';
 export type WaveformAnimationMode = 'spectrum' | 'timeline' | 'recorder';
+export type OverlayBlendMode = 'screen' | 'lighter' | 'normal';
+
+export const OVERLAY_BLEND_MODES: Array<{
+  key: OverlayBlendMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: 'screen',
+    label: 'Screen (แสงนุ่ม)',
+    description: 'ตัดพื้นหลังดำของ MP4 ให้ใส ซ้อนแสง 3D นุ่มนวลไม่กลบภาพ',
+  },
+  {
+    key: 'lighter',
+    label: 'Add (เรืองแสงจัด)',
+    description: 'ตัดพื้นหลังดำและบวกความสว่างให้เส้นแสง 3D พุ่งโดดเด่น',
+  },
+  {
+    key: 'normal',
+    label: 'Alpha (พื้นใส WebM)',
+    description: 'ใช้ช่องโปร่งใส Alpha แท้สำหรับไฟล์ .webm จาก Colab',
+  },
+];
+
+export interface Overlay3dConfig {
+  enabled: boolean;
+  blendMode: OverlayBlendMode;
+  opacity: number; // 0.00 .. 1.00
+  scale: number; // 0.50 .. 2.00
+  speed: number; // 0.25 .. 2.50
+  loopMode: VideoLoopMode;
+  fitMode: 'cover' | 'center';
+}
+
+export function getDefaultOverlay3dConfig(): Overlay3dConfig {
+  return {
+    enabled: false,
+    blendMode: 'screen',
+    opacity: 0.72,
+    scale: 1.0,
+    speed: 1.0,
+    loopMode: 'repeat',
+    fitMode: 'cover',
+  };
+}
+
+export function clampOverlay3dConfig(config: Overlay3dConfig): Overlay3dConfig {
+  const blendMode: OverlayBlendMode =
+    config.blendMode === 'lighter' || config.blendMode === 'normal'
+      ? config.blendMode
+      : 'screen';
+  const loopMode: VideoLoopMode = config.loopMode === 'pingpong' ? 'pingpong' : 'repeat';
+  const fitMode: 'cover' | 'center' = config.fitMode === 'center' ? 'center' : 'cover';
+  return {
+    enabled: Boolean(config.enabled),
+    blendMode,
+    opacity: Math.min(1.0, Math.max(0.0, Number((config.opacity ?? 0.72).toFixed(2)))),
+    scale: Math.min(2.0, Math.max(0.5, Number((config.scale ?? 1.0).toFixed(2)))),
+    speed: Math.min(2.5, Math.max(0.25, Number((config.speed ?? 1.0).toFixed(2)))),
+    loopMode,
+    fitMode,
+  };
+}
 
 export const WAVEFORM_ANIMATION_MODES: Array<{
   key: WaveformAnimationMode;
