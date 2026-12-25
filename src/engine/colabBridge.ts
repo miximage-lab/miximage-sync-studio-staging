@@ -1323,29 +1323,31 @@ def _draw_waveform_pass(roi, spec_col, plan, time_sec):
             cv2.polylines(roi, [pts_arr], False, lerp_bgr((0, 0, 0), (255, 255, 255), 0.72 - lf * 0.12), max(1, int(round(1.5 * sf))), cv2.LINE_AA)
     elif style == "3d_particle_tunnel":
         n_rings = 9
-        prof = build_profile_fast(spec_col, 24, plan["is_time_mode"], smooth_passes=max(1, min(8, 3 + sb)))
+        prof = build_profile_fast(spec_col, 32, plan["is_time_mode"], smooth_passes=max(2, min(10, 7 + sb)))
         avg_e = float(np.mean(prof))
         base_r = min(plan["w"], plan["h"]) * 0.34
-        travel = (time_sec * (0.48 + avg_e * 0.38)) % 1.0
+        travel = (time_sec * (0.42 + avg_e * 0.28)) % 1.0
+        segs = 72
         for r in range(n_rings - 1, -1, -1):
             depth = (r + (1.0 - travel)) / float(n_rings)
             inv = 1.0 - depth
-            sc = 0.22 + (inv ** 1.55) * 1.18
-            val = float(prof[(r * 3) % len(prof)])
-            rx = base_r * sc * plan["scale_x"] * (0.9 + val * 0.34)
-            ry = base_r * sc * plan["scale_y"] * (0.9 + val * 0.34)
-            col_r = lerp_bgr((0, 0, 0), sample_color3_bgr(c2, c_mid, c1, inv), min(0.95, 0.14 + inv * 0.82))
-            segs = 40
+            sc = 0.20 + (inv ** 1.5) * 1.18
+            smooth_p = 0.92 + avg_e * 0.26 * (inv ** 0.7)
+            rx = base_r * sc * plan["scale_x"] * smooth_p
+            ry = base_r * sc * plan["scale_y"] * smooth_p
+            col_base = sample_color3_bgr(c2, c_mid, c1, inv)
             rpts = []
             for s_i in range(segs):
-                ang = (s_i / float(segs)) * math.pi * 2.0 + r * 0.18 + time_sec * 0.55
-                wob = 1.0 + float(prof[s_i % len(prof)]) * 0.16 * math.sin(ang * 4.0)
-                rpts.append([int(round(plan["ax"] + math.cos(ang) * rx * wob)), int(round(ay + math.sin(ang) * ry * wob))])
-            cv2.polylines(roi, [np.array(rpts, dtype=np.int32)], True, col_r, max(1, int(round((1.4 + inv * 3.8 + val * 2.4) * sf))), cv2.LINE_AA)
-            dot_r = max(1, int(round((1.5 + inv * 3.8) * sf)))
-            dot_c = lerp_bgr(sample_color3_bgr(c2, c_mid, c1, inv), (255, 255, 255), 0.45)
-            for p_i in range(10):
-                ang = (p_i / 10.0) * math.pi * 2.0 + r * 0.62 - time_sec * 0.4
+                ang = (s_i / float(segs)) * math.pi * 2.0
+                breath = 1.0 + avg_e * 0.035 * math.cos(ang * 2.0 - time_sec * 1.6 + r * 0.5)
+                rpts.append([int(round(plan["ax"] + math.cos(ang) * rx * breath)), int(round(ay + math.sin(ang) * ry * breath))])
+            pts_arr = np.array(rpts, dtype=np.int32)
+            cv2.polylines(roi, [pts_arr], True, lerp_bgr((0, 0, 0), col_base, min(0.45, 0.08 + inv * 0.30)), max(3, int(round((4.5 + inv * 10.5) * sf))), cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr], True, lerp_bgr((0, 0, 0), lerp_bgr(col_base, (255, 255, 255), 0.35), min(0.95, 0.16 + inv * 0.78)), max(1, int(round((1.4 + inv * 3.0) * sf))), cv2.LINE_AA)
+            dot_r = max(1, int(round((1.3 + inv * 3.0) * sf)))
+            dot_c = lerp_bgr(col_base, (255, 255, 255), 0.55)
+            for p_i in range(12):
+                ang = (p_i / 12.0) * math.pi * 2.0 + r * 0.52 - time_sec * 0.35
                 cv2.circle(roi, (int(round(plan["ax"] + math.cos(ang) * rx * 1.12)), int(round(ay + math.sin(ang) * ry * 1.12))), dot_r, dot_c, -1, cv2.LINE_AA)
     elif style == "3d_prism_gyro":
         n_rings = 4

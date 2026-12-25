@@ -2446,46 +2446,54 @@ export function renderStudioFrame(
       oCtx.stroke();
     }
   } else if (style === '3d_particle_tunnel') {
-    // 30. TRUE 3D Audio-Reactive Energy Ring & Particle Tunnel
+    // 30. TRUE 3D Silky Concentric Energy Ring & Star Tunnel (smooth ellipses, zero noodle wrap)
     const rings = 9;
-    const avgProfile = buildModeProfile(24, {
+    const avgProfile = buildModeProfile(32, {
       bandStart: 0.0,
-      bandSpan: 0.9,
+      bandSpan: 0.88,
       gamma: 0.94,
-      smoothPasses: 3,
-      edgeFloor: 0.12,
+      smoothPasses: 7,
+      edgeFloor: 0.16,
     });
-    const avgE = avgProfile.reduce((acc, v) => acc + v, 0) / 24;
+    const avgE = avgProfile.reduce((acc, v) => acc + v, 0) / 32;
     const baseR = Math.min(w, h) * 0.34;
-    const travel = ((timeSec * (0.48 + avgE * 0.38)) % 1 + 1) % 1;
+    const travel = ((timeSec * (0.42 + avgE * 0.28)) % 1 + 1) % 1;
     oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    const segs = 72;
     for (let r = rings - 1; r >= 0; r--) {
       const depth = (r + (1 - travel)) / rings; // 0 = near, 1 = far
       const inv = 1 - depth;
-      const sc = 0.22 + Math.pow(inv, 1.55) * 1.18;
-      const val = avgProfile[(r * 3) % avgProfile.length];
-      const rx = baseR * sc * wfScaleX * (0.9 + val * 0.34);
-      const ry = baseR * sc * wfScaleY * (0.9 + val * 0.34);
+      const sc = 0.20 + Math.pow(inv, 1.5) * 1.18;
+      const smoothPulse = 0.92 + avgE * 0.26 * Math.pow(inv, 0.7);
+      const rx = baseR * sc * wfScaleX * smoothPulse;
+      const ry = baseR * sc * wfScaleY * smoothPulse;
       const col = sampleColor3(c2, cMid, c1, inv);
-      oCtx.strokeStyle = rgbStr(col, Math.min(0.95, 0.14 + inv * 0.82));
-      oCtx.lineWidth = Math.max(1.2, (1.4 + inv * 3.8 + val * 2.4) * scaleFactor);
-      oCtx.beginPath();
-      const segs = 40;
       const rPts: Array<[number, number]> = [];
       for (let sIdx = 0; sIdx < segs; sIdx++) {
-        const ang = (sIdx / segs) * Math.PI * 2 + r * 0.18 + timeSec * 0.55;
-        const wob = 1 + avgProfile[sIdx % avgProfile.length] * 0.16 * Math.sin(ang * 4);
-        rPts.push([Math.cos(ang) * rx * wob, Math.sin(ang) * ry * wob]);
+        const ang = (sIdx / segs) * Math.PI * 2;
+        const gentleBreath = 1 + avgE * 0.035 * Math.cos(ang * 2 - timeSec * 1.6 + r * 0.5);
+        rPts.push([Math.cos(ang) * rx * gentleBreath, Math.sin(ang) * ry * gentleBreath]);
       }
+      // Soft wide halo ring
+      oCtx.strokeStyle = rgbStr(col, Math.min(0.45, 0.08 + inv * 0.30));
+      oCtx.lineWidth = Math.max(3, (4.5 + inv * 10.5) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, rPts, true, 0.5);
+      oCtx.stroke();
+      // Crisp glowing core ring
+      oCtx.strokeStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.35), Math.min(0.95, 0.16 + inv * 0.78));
+      oCtx.lineWidth = Math.max(1.2, (1.4 + inv * 3.0) * scaleFactor);
+      oCtx.beginPath();
       drawCatmullRomCurve(oCtx, rPts, true, 0.5);
       oCtx.stroke();
 
-      // Glowing radial warp particles
-      const dotR = Math.max(1.4, (1.5 + inv * 3.8) * scaleFactor);
-      oCtx.fillStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.45), Math.min(0.95, 0.2 + inv * 0.78));
+      // Soft floating parallax starlight motes around each ring
+      const dotR = Math.max(1.3, (1.3 + inv * 3.0) * scaleFactor);
+      oCtx.fillStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.55), Math.min(0.92, 0.18 + inv * 0.72));
       oCtx.beginPath();
-      for (let p = 0; p < 10; p++) {
-        const ang = (p / 10) * Math.PI * 2 + r * 0.62 - timeSec * 0.4;
+      for (let p = 0; p < 12; p++) {
+        const ang = (p / 12) * Math.PI * 2 + r * 0.52 - timeSec * 0.35;
         const px = Math.cos(ang) * rx * 1.12;
         const py = Math.sin(ang) * ry * 1.12;
         oCtx.moveTo(px + dotR, py);
@@ -2494,15 +2502,15 @@ export function renderStudioFrame(
       oCtx.fill();
     }
   } else if (style === '3d_prism_gyro') {
-    // 31. TRUE 3D Nested Chromatic Prism Gyroscope Rings
+    // 31. TRUE 3D Nested Chromatic Prism Gyroscope Rings (silky periodic deformation)
     const rings = 4;
-    const segs = 72;
+    const segs = 96;
     const profile = buildModeProfile(segs, {
       bandStart: 0.0,
       bandSpan: 0.88,
-      gamma: 0.94,
-      smoothPasses: 5,
-      edgeFloor: 0.14,
+      gamma: 0.96,
+      smoothPasses: 8,
+      edgeFloor: 0.20,
     });
     const avgE = profile.reduce((acc, v) => acc + v, 0) / Math.max(1, segs);
     const fov = Math.min(w, h) * 0.54;
@@ -2510,15 +2518,16 @@ export function renderStudioFrame(
     oCtx.lineJoin = 'round';
     for (let ri = 0; ri < rings; ri++) {
       const rf = ri / Math.max(1, rings - 1);
-      const radius = (0.46 + ri * 0.16) * (0.9 + avgE * 0.22);
-      const ax = timeSec * (ri % 2 === 0 ? 0.9 : -0.75) + ri * 0.68;
-      const ay = timeSec * (ri < 2 ? 0.65 : -1.05) + ri * 1.05;
+      const radius = (0.46 + ri * 0.16) * (0.90 + avgE * 0.22);
+      const ax = timeSec * (ri % 2 === 0 ? 0.65 : -0.55) + ri * 0.68;
+      const ay = timeSec * (ri < 2 ? 0.48 : -0.78) + ri * 1.05;
       const cx = Math.cos(ax), sx = Math.sin(ax);
       const cy = Math.cos(ay), sy = Math.sin(ay);
       const ringPts: Array<[number, number]> = [];
       for (let i = 0; i < segs; i++) {
         const ang = (i / segs) * Math.PI * 2;
-        const rMod = radius * (1 + profile[i] * 0.22);
+        const smoothMod = 1 + avgE * 0.08 * Math.cos(ang * 2 + timeSec * 1.4 + ri);
+        const rMod = radius * smoothMod;
         const x0 = Math.cos(ang) * rMod * wfScaleX;
         const y0 = Math.sin(ang) * rMod * wfScaleY;
         const y1 = y0 * cx;

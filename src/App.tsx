@@ -174,7 +174,7 @@ function StudioWorkspace() {
     getThemeColorMix('cyberpunk')
   );
   const [bassIntensity, setBassIntensity] = useState<number>(1.0);
-  const [fps, setFps] = useState<FpsOption>(30);
+  const [fps, setFps] = useState<FpsOption>(60);
   const [waveformLayout, setWaveformLayout] = useState<WaveformLayoutConfig>(() =>
     getDefaultWaveformLayout('bars_3d')
   );

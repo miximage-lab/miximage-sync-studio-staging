@@ -74,8 +74,10 @@ test('generate3dOverlayPython includes all 6 styles, NVENC/libx264, and VP9 alph
   assert.ok(py.includes('libvpx-vp9'));
   assert.ok(py.includes('yuva420p'));
   assert.ok(py.includes('"-auto-alt-ref", "0"'));
-  assert.ok(py.includes('\n    canvas = np.clip(canvas, 0.0, 1.0)\n    return apply_bloom_rgb'));
-  assert.ok(py.includes('tuple((c / 255.0) * 0.55 for c in sample_pal(pal, 0.5))'));
+  assert.ok(py.includes('_aces_filmic'));
+  assert.ok(py.includes('s_prev * 0.24 + s_curr * 0.52 + s_next * 0.24'));
+  assert.ok(py.includes('((sheet * 0.42 * shimmer + core * 0.55) * edge_fade).unsqueeze(-1)'));
+  assert.ok(py.includes('indexing="ij"'));
 });
 
 test('generate3dOverlayNotebookJson produces valid nbformat 4 matching disk copy', () => {

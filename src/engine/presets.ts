@@ -160,18 +160,27 @@ export interface WaveformLayoutConfig {
   glowIntensity?: number; // 0.20 .. 1.80 (neon pyramid bloom strength)
 }
 
-export function getDefaultWaveformLayout(_style?: WaveformStyle): WaveformLayoutConfig {
+export function getDefaultWaveformLayout(style?: WaveformStyle): WaveformLayoutConfig {
+  const isCentered3dOrRing =
+    style === 'orbital_silk_ring' ||
+    style === '3d_chrome_torus' ||
+    style === '3d_particle_tunnel' ||
+    style === '3d_prism_gyro';
+  const isMidStage3d =
+    style === '3d_horizon_wave' ||
+    style === '3d_aurora_ribbons' ||
+    style === '3d_spectrum_city';
   return {
     posX: 0.5,
-    posY: 0.82,
+    posY: isCentered3dOrRing ? 0.5 : isMidStage3d ? 0.66 : 0.82,
     scale: 1.0,
     scaleX: 1.0,
     scaleY: 1.0,
     opacity: 1.0,
     animationMode: 'spectrum',
-    smoothness: 0.55,
-    trailAmount: 0.4,
-    glowIntensity: 1.0,
+    smoothness: 0.72,
+    trailAmount: 0.55,
+    glowIntensity: 1.1,
   };
 }
 

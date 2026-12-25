@@ -10,33 +10,33 @@ export interface Overlay3dStyleSpec {
 export const OVERLAY_3D_STYLES: Overlay3dStyleSpec[] = [
   {
     key: 'aurora_ribbon_3d',
-    label: 'Aurora Ribbon 3D',
-    description: 'ริบบิ้นแสงเหนือ 3 มิติซ้อนชั้นไหลพริ้วไร้รอยต่อ',
+    label: 'Volumetric Silk Aurora',
+    description: 'ม่านแสงเหนือ 3 มิติ Shader แบบ Volumetric ไหลนุ่มไร้รอยหยักพร้อม ACES Filmic Glow',
   },
   {
     key: 'liquid_chrome_torus',
-    label: 'Liquid Chrome Torus',
-    description: 'วงแหวนเกลียว 3 มิติเรืองแสงหมุนนุ่มนวลมีมิติความลึก',
+    label: 'Liquid Plasma Glass Orb',
+    description: 'ลูกแก้วพลาสมา 3 มิติเรย์มาร์ชพร้อมแสงสะท้อน Fresnel และระลอกแสงไหลวน',
   },
   {
     key: 'neon_horizon_mesh',
-    label: 'Neon Horizon Mesh',
-    description: 'ตารางคลื่น 3 มิติสไตล์ซินธ์เวฟพุ่งไปข้างหน้าไร้รอยต่อ',
+    label: 'Cinematic Horizon Wavefield',
+    description: 'ทะเลคลื่นแสง 3 มิติสมูทไร้รอยหยัก ส่องหมอกแสงที่เส้นขอบฟ้าแบบหนังโรง',
   },
   {
     key: 'orbital_particle_galaxy',
-    label: 'Orbital Particle Galaxy',
-    description: 'ละอองดาวกาแล็กซี 3 มิติหมุนวนพร้อมโบเก้ฟุ้ง',
+    label: 'Velvet Spiral Nebula',
+    description: 'เนบิวลากาแล็กซี 3 มิติหมุนวนพร้อมละอองโบเก้นุ่มระดับซินีม่า',
   },
   {
     key: 'prism_glass_rings',
-    label: 'Prism Glass Rings',
-    description: 'วงแหวนปริซึม 3 มิติซ้อนกัน 4 แกนแยกเฉดแสงนุ่ม',
+    label: 'Holographic Halo Rings',
+    description: 'วงแหวนโฮโลแกรม SDF 3 มิติเรืองแสงฟุ้งนุ่ม แยกเฉดปริซึมไร้ขอบแข็ง',
   },
   {
     key: 'velvet_bokeh_storm',
-    label: 'Velvet Bokeh Storm',
-    description: 'โบเก้แสงกำมะหยี่ลอย 3 ชั้นพารัลแลกซ์เหมาะกับ MV สายละมุน',
+    label: 'Cinema Optical Bokeh',
+    description: 'โบเก้เลนส์ภาพยนตร์ฟุ้งนุ่มพร้อมแสง Light Leak พารัลแลกซ์ 3 ชั้น',
   },
 ];
 
@@ -50,15 +50,15 @@ export const OVERLAY_3D_PALETTES = [
 
 export function generate3dOverlayPython(): string {
   return String.raw`# ==============================================================================
-# MixImage Studio — 3D Seamless Overlay Loop Generator (Colab L4 / T4 / A100)
-# สร้างคลิปคลื่นเสียง/แสง 3D วนลูปไร้รอยต่อ 60fps เก็บตรงลง Google Drive
+# MixImage Studio — Cinema-Grade PyTorch CUDA Volumetric 3D Shader Engine
+# Per-pixel analytical GLSL-style shaders + 3-tap temporal motion blur +
+# multi-scale pyramid bloom + ACES Filmic tone mapping + anti-banding dither!
 # ==============================================================================
 import math
 import os
 import subprocess
 import time
 import numpy as np
-import cv2
 
 try:
     import torch
@@ -66,19 +66,15 @@ try:
     HAS_CUDA = torch.cuda.is_available()
     DEVICE = torch.device("cuda" if HAS_CUDA else "cpu")
     GPU_NAME = torch.cuda.get_device_name(0) if HAS_CUDA else "CPU"
-except Exception:
-    torch = None
-    F = None
-    HAS_CUDA = False
-    DEVICE = None
-    GPU_NAME = "CPU"
+except Exception as exc:
+    raise RuntimeError(f"PyTorch is required for volumetric shaders: {exc}")
 
 PALETTES = {
-    "aurora_cyan":     ((0, 245, 255),  (80, 140, 255), (168, 85, 247)),
-    "sunset_gold":     ((255, 215, 70), (255, 110, 40), (255, 45, 140)),
-    "midnight_violet": ((140, 110, 255),(210, 80, 255), (60, 210, 255)),
-    "cyber_magenta":   ((255, 0, 170),  (138, 43, 226), (0, 235, 255)),
-    "emerald_ice":     ((0, 255, 170),  (20, 195, 215), (140, 245, 255)),
+    "aurora_cyan":     ((0, 245, 255),  (75, 130, 255), (175, 85, 255)),
+    "sunset_gold":     ((255, 215, 85), (255, 108, 42), (255, 42, 135)),
+    "midnight_violet": ((120, 95, 255), (208, 76, 255), (56, 212, 255)),
+    "cyber_magenta":   ((255, 18, 175), (138, 43, 226), (0, 238, 255)),
+    "emerald_ice":     ((0, 255, 175),  (18, 196, 218), (155, 248, 255)),
 }
 
 STYLE_KEYS = [
@@ -120,255 +116,180 @@ def detect_mp4_encoder():
     return "libx264"
 
 
-def lerp_rgb(c1, c2, t):
-    t = max(0.0, min(1.0, float(t)))
-    return (
-        c1[0] * (1.0 - t) + c2[0] * t,
-        c1[1] * (1.0 - t) + c2[1] * t,
-        c1[2] * (1.0 - t) + c2[2] * t,
-    )
+def _mix3(c0, c1, c2, u):
+    u = torch.clamp(u, 0.0, 1.0)
+    t1 = torch.clamp(u * 2.0, 0.0, 1.0).unsqueeze(-1)
+    t2 = torch.clamp((u - 0.5) * 2.0, 0.0, 1.0).unsqueeze(-1)
+    m = c0 * (1.0 - t1) + c1 * t1
+    return m * (1.0 - t2) + c2 * t2
 
 
-def sample_pal(pal, u):
-    u = max(0.0, min(1.0, float(u)))
-    if u < 0.5:
-        return lerp_rgb(pal[0], pal[1], u * 2.0)
-    return lerp_rgb(pal[1], pal[2], (u - 0.5) * 2.0)
+def _aces_filmic(x):
+    return torch.clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0)
 
 
-def apply_bloom_rgb(rgb_f32, glow_strength=1.0):
-    """Fast multi-scale pyramid bloom in float32 RGB [0, 1]. Uses CUDA when available."""
-    h, w, _ = rgb_f32.shape
-    g = float(max(0.2, min(2.0, glow_strength)))
-
-    if torch is not None and HAS_CUDA:
-        with torch.inference_mode():
-            t = torch.from_numpy(rgb_f32).to(DEVICE, dtype=torch.float16).permute(2, 0, 1).unsqueeze(0)
-            q_h, q_w = max(48, h // 4), max(48, w // 4)
-            s_h, s_w = max(24, h // 10), max(24, w // 10)
-            mid = F.interpolate(t, size=(q_h, q_w), mode="bilinear", align_corners=False)
-            wide = F.interpolate(mid, size=(s_h, s_w), mode="bilinear", align_corners=False)
-            mid_up = F.interpolate(mid, size=(h, w), mode="bilinear", align_corners=False)
-            wide_up = F.interpolate(wide, size=(h, w), mode="bilinear", align_corners=False)
-            out = t + mid_up * (0.68 * g) + wide_up * (0.85 * g)
-            out = torch.clamp(out, 0.0, 1.0)
-            return out.squeeze(0).permute(1, 2, 0).to(torch.float32).cpu().numpy()
-
-    mid = cv2.resize(rgb_f32, (max(48, w // 4), max(48, h // 4)), interpolation=cv2.INTER_LINEAR)
-    wide = cv2.resize(mid, (max(24, w // 10), max(24, h // 10)), interpolation=cv2.INTER_LINEAR)
-    mid_up = cv2.resize(mid, (w, h), interpolation=cv2.INTER_LINEAR)
-    wide_up = cv2.resize(wide, (w, h), interpolation=cv2.INTER_LINEAR)
-    return np.clip(rgb_f32 + mid_up * (0.68 * g) + wide_up * (0.85 * g), 0.0, 1.0)
+def _apply_bloom_and_tonemap(img_hwc, glow_strength=1.0):
+    g = float(max(0.25, min(2.0, glow_strength)))
+    h, w, _ = img_hwc.shape
+    t = img_hwc.permute(2, 0, 1).unsqueeze(0)
+    q_h, q_w = max(48, h // 4), max(48, w // 4)
+    s_h, s_w = max(24, h // 10), max(24, w // 10)
+    mid = F.interpolate(t, size=(q_h, q_w), mode="bilinear", align_corners=False)
+    wide = F.interpolate(mid, size=(s_h, s_w), mode="bilinear", align_corners=False)
+    mid_up = F.interpolate(mid, size=(h, w), mode="bilinear", align_corners=False)
+    wide_up = F.interpolate(wide, size=(h, w), mode="bilinear", align_corners=False)
+    hdr = t + mid_up * (0.58 * g) + wide_up * (0.76 * g)
+    return _aces_filmic(hdr.squeeze(0).permute(1, 2, 0))
 
 
-def _proj(x, y, z, w, h, fov=1.18):
-    zc = np.maximum(0.45, z)
-    scale = (min(w, h) * 0.5) * fov / zc
-    return w * 0.5 + x * scale, h * 0.5 - y * scale, scale
-
-
-def render_frame_rgb(style, frame_idx, total_frames, w, h, pal, glow, galaxy_pts, bokeh_pts):
-    """Renders one seamless periodic 3D frame (float32 RGB [0, 1])."""
-    phase = 2.0 * math.pi * (frame_idx / total_frames)
-    canvas = np.zeros((h, w, 3), dtype=np.float32)
+def _render_shader_sample(style, xx, yy, phase, c0, c1, c2, bokeh_params):
+    """Per-pixel analytical shader sample in linear HDR RGB [0, ~3.0] with ZERO hard edges."""
+    sh, sw = xx.shape
+    img = torch.zeros((sh, sw, 3), device=DEVICE, dtype=torch.float32)
 
     if style == "aurora_ribbon_3d":
-        n_ribbons = 5
-        segs = 180
-        u = np.linspace(-1.0, 1.0, segs, dtype=np.float32)
-        ribbon_layer = np.zeros((h, w, 3), dtype=np.float32)
-        for r in range(n_ribbons):
-            rf = r / max(1, n_ribbons - 1)
-            base_z = 1.9 + rf * 1.15
-            x = u * (1.85 + 0.25 * math.sin(phase + r * 0.8))
-            y = (
-                0.28 * np.sin(u * 2.6 + phase + r * 0.9)
-                + 0.14 * np.cos(u * 4.1 - phase * 2.0 + r * 1.4)
-                + (rf - 0.5) * 0.34
+        # 5 silky analytical volumetric aurora silk curtains with soft Gaussian sheets
+        for i in range(5):
+            fi = i / 4.0
+            freq = 1.65 + i * 0.28
+            spd = 1 if i % 2 == 0 else -1
+            y_curve = (
+                (0.30 - fi * 0.14) * torch.sin(xx * freq + phase * spd + i * 1.15)
+                + 0.11 * torch.cos(xx * (freq * 1.7) - phase * 2.0 + i * 0.8)
+                + (fi - 0.5) * 0.36
             )
-            z = base_z + 0.42 * np.cos(u * 2.1 + phase + r * 0.7)
-            px, py, sc = _proj(x, y, z, w, h, fov=1.22)
-            col = sample_pal(pal, rf)
-            # Soft wide ribbon body + crisp bright silk core
-            pts = np.stack([px, py], axis=1).astype(np.int32)
-            ribbon_layer.fill(0.0)
-            c_norm = (col[0] / 255.0, col[1] / 255.0, col[2] / 255.0)
-            thick_outer = max(4, int((min(w, h) * 0.016) * (0.65 + 0.45 * (1.0 - rf))))
-            cv2.polylines(ribbon_layer, [pts], False, tuple(c * 0.48 for c in c_norm), thick_outer, cv2.LINE_AA)
-            cv2.polylines(ribbon_layer, [pts], False, c_norm, max(2, thick_outer // 3), cv2.LINE_AA)
-            cv2.polylines(ribbon_layer, [pts], False, (0.95, 0.98, 1.0), max(1, thick_outer // 7), cv2.LINE_AA)
-            canvas += ribbon_layer
+            dist = yy - y_curve
+            sigma = 0.042 + 0.022 * fi + 0.012 * torch.sin(xx * 2.3 + phase + i)
+            sheet = torch.exp(-(dist * dist) / (2.0 * sigma * sigma))
+            core = torch.exp(-(dist * dist) / (2.0 * (sigma * 0.22) ** 2))
+            # Soft upward silk aurora drape shimmer
+            shimmer = 0.65 + 0.35 * torch.sin(xx * 4.5 + phase * 2.0 + i * 1.7)
+            col_u = torch.clamp(fi * 0.85 + 0.15 * torch.sin(xx * 1.1 + phase + i), 0.0, 1.0)
+            col = _mix3(c0, c1, c2, col_u)
+            edge_fade = torch.exp(-(xx * xx) * 0.22) * (0.45 + 0.55 * torch.cos(torch.clamp(yy * 1.05, -1.4, 1.4)))
+            img += col * ((sheet * 0.42 * shimmer + core * 0.55) * edge_fade).unsqueeze(-1)
+            img += core.unsqueeze(-1) * edge_fade.unsqueeze(-1) * 0.20
 
     elif style == "liquid_chrome_torus":
-        n_pts = 420
-        t = np.linspace(0.0, 2.0 * math.pi, n_pts, endpoint=False, dtype=np.float32)
-        p_k, q_k = 3.0, 2.0
-        r_tube = 0.62 + 0.22 * np.cos(q_k * t + phase)
-        x = r_tube * np.cos(p_k * t + phase)
-        y = r_tube * np.sin(p_k * t + phase)
-        z = 0.34 * np.sin(q_k * t - phase)
-        # Gentle periodic 3D tumble
-        ay = phase
-        ax = 0.45 * math.sin(phase)
-        cy, sy = math.cos(ay), math.sin(ay)
-        cx, sx = math.cos(ax), math.sin(ax)
-        xr = x * cy + z * sy
-        zr = -x * sy + z * cy
-        yr = y * cx - zr * sx
-        zr2 = y * sx + zr * cx + 2.45
-        px, py, sc = _proj(xr, yr, zr2, w, h, fov=1.35)
-        order = np.argsort(-zr2)
-        for i in order:
-            nxt = (i + 1) % n_pts
-            depth_t = max(0.0, min(1.0, (3.4 - float(zr2[i])) / 1.9))
-            col = sample_pal(pal, (i / n_pts + frame_idx / total_frames) % 1.0)
-            c_norm = (col[0] / 255.0, col[1] / 255.0, col[2] / 255.0)
-            rad = max(2, int((0.024 * min(w, h)) * (0.45 + 0.85 * depth_t)))
-            lum = 0.32 + 0.72 * depth_t
-            cv2.line(
-                canvas,
-                (int(px[i]), int(py[i])),
-                (int(px[nxt]), int(py[nxt])),
-                tuple(c * lum for c in c_norm),
-                rad * 2,
-                cv2.LINE_AA,
-            )
-            cv2.circle(
-                canvas,
-                (int(px[i]), int(py[i])),
-                max(1, rad // 2),
-                (min(1.0, 0.35 + c_norm[0] * 0.75 * lum), min(1.0, 0.35 + c_norm[1] * 0.75 * lum), min(1.0, 0.35 + c_norm[2] * 0.75 * lum)),
-                -1,
-                cv2.LINE_AA,
-            )
+        # Smooth analytical 3D glowing plasma glass orb with Fresnel rim & internal caustics
+        r2 = xx * xx + yy * yy
+        r = torch.sqrt(r2 + 1e-6)
+        ang = torch.atan2(yy, xx)
+        rad = 0.58 + 0.03 * math.sin(phase)
+        # Soft outer corona halo
+        corona = torch.exp(-((r - rad) ** 2) / 0.016) * (0.55 + 0.45 * torch.sin(ang * 3.0 + phase))
+        halo_wide = torch.exp(-((r - rad) ** 2) / 0.11)
+        # Inside the sphere: smooth pseudo-normal lighting + swirling periodic plasma
+        inside = torch.clamp(1.0 - r2 / (rad * rad), 0.0, 1.0)
+        z_sph = torch.sqrt(inside)
+        fresnel = torch.pow(1.0 - z_sph, 2.8) * (inside > 0.0).float()
+        # Swirling periodic liquid waves on sphere surface
+        u_s = xx / torch.clamp(z_sph + 0.55, min=0.35)
+        v_s = yy / torch.clamp(z_sph + 0.55, min=0.35)
+        w1 = torch.sin(u_s * 5.2 + phase + torch.cos(v_s * 4.1 - phase))
+        w2 = torch.cos(v_s * 6.0 - phase * 2.0 + torch.sin(u_s * 4.4 + phase))
+        caustic = torch.pow(torch.clamp(0.5 + 0.5 * (w1 * 0.55 + w2 * 0.45), 0.0, 1.0), 2.4)
+        spec_lx, spec_ly = -0.32 + 0.16 * math.cos(phase), -0.34 + 0.10 * math.sin(phase)
+        spec = torch.exp(-((xx - spec_lx) ** 2 + (yy - spec_ly) ** 2) / 0.035) * z_sph
+        col = _mix3(c0, c1, c2, torch.clamp(0.5 + 0.4 * caustic - 0.25 * u_s, 0.0, 1.0))
+        img += col * (halo_wide.unsqueeze(-1) * 0.26 + corona.unsqueeze(-1) * 0.65)
+        img += col * (caustic * inside * 0.58 + fresnel * 1.15).unsqueeze(-1)
+        img += (spec * 1.25 + fresnel * 0.35).unsqueeze(-1)
 
     elif style == "neon_horizon_mesh":
-        n_x = 34
-        n_z = 26
-        scroll = (frame_idx / total_frames) * 2.0  # exactly 2 grid rows per seamless loop
-        xs = np.linspace(-2.6, 2.6, n_x, dtype=np.float32)
-        c_near = tuple(v / 255.0 for v in pal[0])
-        c_far = tuple(v / 255.0 for v in pal[2])
-        grid_px = np.zeros((n_z, n_x), dtype=np.float32)
-        grid_py = np.zeros((n_z, n_x), dtype=np.float32)
-        grid_fade = np.zeros((n_z,), dtype=np.float32)
-        for zi in range(n_z):
-            z_raw = 0.9 + (zi + (1.0 - (scroll % 1.0))) * 0.24
-            fade = max(0.0, min(1.0, 1.0 - (z_raw - 0.9) / 6.2))
-            grid_fade[zi] = fade * fade
-            wave = (
-                0.22 * np.sin(xs * 2.1 + phase)
-                + 0.14 * np.cos(xs * 3.4 - z_raw * 1.4 + phase)
-                + 0.08 * np.sin(z_raw * 2.2 - phase * 2.0)
-            )
-            px, py, _ = _proj(xs, wave - 0.62, np.full_like(xs, z_raw), w, h, fov=1.22)
-            grid_px[zi] = px
-            grid_py[zi] = py
-        for zi in range(n_z - 1):
-            fade = float(grid_fade[zi])
-            if fade <= 0.02:
-                continue
-            col = (
-                c_far[0] * (1.0 - fade) + c_near[0] * fade,
-                c_far[1] * (1.0 - fade) + c_near[1] * fade,
-                c_far[2] * (1.0 - fade) + c_near[2] * fade,
-            )
-            col_f = tuple(c * (0.2 + 0.95 * fade) for c in col)
-            pts = np.stack([grid_px[zi], grid_py[zi]], axis=1).astype(np.int32)
-            cv2.polylines(canvas, [pts], False, col_f, max(1, int(1.5 + fade * 2.2)), cv2.LINE_AA)
-            if zi < n_z - 1:
-                for xi in range(0, n_x, 2):
-                    cv2.line(
-                        canvas,
-                        (int(grid_px[zi, xi]), int(grid_py[zi, xi])),
-                        (int(grid_px[zi + 1, xi]), int(grid_py[zi + 1, xi])),
-                        col_f,
-                        max(1, int(1.0 + fade * 1.5)),
-                        cv2.LINE_AA,
-                    )
-        # Soft luminous horizon bar (normalized [0, 1])
-        hy = int(h * 0.50)
-        cv2.line(canvas, (0, hy), (w, hy), tuple((c / 255.0) * 0.55 for c in sample_pal(pal, 0.5)), 2, cv2.LINE_AA)
+        # Ultra-smooth volumetric perspective neon light ocean + horizon glow sun
+        hy = 0.02
+        dy_below = torch.clamp(yy - hy, min=0.008)
+        is_below = (yy > hy).float()
+        z_p = 0.72 / dy_below
+        x_p = xx * z_p * 0.85
+        scroll = (phase / (2.0 * math.pi)) * 4.0
+        # Smooth analytical wave elevation lines (zero jagged wireframe sticks!)
+        z_line = torch.abs(torch.sin((z_p - scroll) * math.pi * 0.5))
+        x_line = torch.abs(torch.sin(x_p * math.pi * 0.65 + 0.35 * torch.sin(z_p * 0.6 - phase)))
+        grid_z = torch.exp(-((1.0 - z_line) ** 2) * (14.0 + z_p * 3.2))
+        grid_x = torch.exp(-((1.0 - x_line) ** 2) * (18.0 + z_p * 3.5))
+        grid = torch.clamp(grid_z + grid_x * 0.82, 0.0, 1.6)
+        depth_fade = torch.exp(-z_p * 0.14) * is_below * torch.clamp(dy_below * 8.0, 0.0, 1.0)
+        col_g = _mix3(c0, c1, c2, torch.clamp(z_p / 9.0, 0.0, 1.0))
+        img += col_g * (grid * depth_fade * 0.95).unsqueeze(-1)
+        # Soft glowing horizon nebula band + retro sunset orb reflection
+        hz = torch.exp(-((yy - hy) ** 2) / 0.006)
+        hz_wide = torch.exp(-((yy - hy) ** 2) / 0.095)
+        sun_r = torch.sqrt(xx * xx + ((yy - (hy - 0.14)) * 1.05) ** 2 + 1e-6)
+        sun = torch.clamp((0.34 - sun_r) * 18.0, 0.0, 1.0) * (yy <= hy).float()
+        sun_stripes = 0.58 + 0.42 * torch.clamp(torch.sin((yy - hy) * 42.0 + phase), -0.2, 1.0)
+        img += _mix3(c1, c0, c2, 0.5 + 0.5 * torch.clamp(xx * 0.5, -1.0, 1.0)) * (hz * 0.85 + hz_wide * 0.28).unsqueeze(-1)
+        img += _mix3(c0, c1, c2, torch.clamp((hy - yy) * 2.2, 0.0, 1.0)) * (sun * sun_stripes * 0.72).unsqueeze(-1)
 
     elif style == "orbital_particle_galaxy":
-        r_g, theta0, y0, col_u, sz = galaxy_pts
-        theta = theta0 + phase
-        x = r_g * np.cos(theta)
-        z = r_g * np.sin(theta) + 2.65
-        y = y0 + 0.14 * np.sin(theta * 2.0 - phase)
-        # Subtle periodic camera tilt
-        tilt = 0.28 + 0.12 * math.sin(phase)
-        ct, st = math.cos(tilt), math.sin(tilt)
-        yr = y * ct - (z - 2.65) * st
-        zr = y * st + (z - 2.65) * ct + 2.65
-        px, py, sc = _proj(x, yr, zr, w, h, fov=1.28)
-        order = np.argsort(-zr)
-        for i in order:
-            if not (0 <= px[i] < w and 0 <= py[i] < h):
-                continue
-            depth_t = max(0.05, min(1.0, (4.0 - float(zr[i])) / 2.6))
-            col = sample_pal(pal, float(col_u[i]))
-            c_norm = tuple((v / 255.0) * (0.28 + 0.82 * depth_t) for v in col)
-            rad = max(1, int(sz[i] * (min(w, h) / 1080.0) * (0.55 + 1.15 * depth_t)))
-            cv2.circle(canvas, (int(px[i]), int(py[i])), rad, c_norm, -1, cv2.LINE_AA)
+        # Smooth volumetric logarithmic spiral galaxy + soft glowing bokeh dust clusters
+        r = torch.sqrt(xx * xx + (yy * 1.55) ** 2 + 1e-6)
+        ang = torch.atan2(yy * 1.55, xx)
+        # 3-arm silky spiral nebula
+        swirl = torch.cos(3.0 * (ang + phase) - r * 5.6)
+        arm = torch.pow(torch.clamp(0.5 + 0.5 * swirl, 0.0, 1.0), 3.2)
+        env = torch.exp(-r * 1.65) * (0.25 + 0.75 * torch.clamp(r * 3.0, 0.0, 1.0))
+        core = torch.exp(-(r * r) / 0.045)
+        # Secondary faint counter-harmonic dust veil
+        veil = torch.pow(torch.clamp(0.5 + 0.5 * torch.sin(5.0 * ang - r * 4.2 - phase * 2.0), 0.0, 1.0), 4.0) * torch.exp(-r * 1.9)
+        col = _mix3(c0, c1, c2, torch.clamp(r * 0.85, 0.0, 1.0))
+        img += col * (arm * env * 1.15 + veil * 0.45).unsqueeze(-1)
+        img += (c0 * 0.4 + 0.6) * (core * 0.95).unsqueeze(-1)
+        # Soft orbiting glowing starlight bokeh motes (analytical Gaussians!)
+        bx, by, bz, br, bspd, boff, bcol = bokeh_params
+        for k in range(min(32, len(bx))):
+            ka = boff[k] + phase * bspd[k]
+            kr = 0.22 + bz[k] * 0.92
+            px = math.cos(ka) * kr
+            py = math.sin(ka) * kr * 0.56
+            d2 = (xx - px) ** 2 + (yy - py) ** 2
+            sig2 = (0.0005 + (br[k] * 0.0006))
+            mote = torch.exp(-d2 / sig2)
+            mc = _mix3(c0, c1, c2, torch.tensor(float(bcol[k]), device=DEVICE).expand_as(xx))
+            img += mc * (mote * (0.55 + 0.45 * float(bz[k]))).unsqueeze(-1)
 
     elif style == "prism_glass_rings":
-        n_rings = 4
-        segs = 160
-        t = np.linspace(0.0, 2.0 * math.pi, segs, endpoint=False, dtype=np.float32)
-        for ri in range(n_rings):
-            rf = ri / max(1, n_rings - 1)
-            radius = 0.50 + ri * 0.17
-            x0 = radius * np.cos(t)
-            y0 = radius * np.sin(t)
-            z0 = np.zeros_like(t)
-            speed_x = (ri + 1) * (1 if ri % 2 == 0 else -1)
-            speed_y = 1 if ri < 2 else -2
-            ax = phase * speed_x + ri * 0.7
-            ay = phase * speed_y + ri * 1.1
-            cx, sx = math.cos(ax), math.sin(ax)
-            cy, sy = math.cos(ay), math.sin(ay)
-            y1 = y0 * cx - z0 * sx
-            z1 = y0 * sx + z0 * cx
-            x2 = x0 * cy + z1 * sy
-            z2 = -x0 * sy + z1 * cy + 2.35
-            px, py, _ = _proj(x2, y1, z2, w, h, fov=1.22)
-            col = sample_pal(pal, rf)
-            c_norm = tuple(v / 255.0 for v in col)
-            pts = np.stack([px, py], axis=1).astype(np.int32)
-            thick = max(2, int((min(w, h) / 1080.0) * (4.8 - ri * 0.55)))
-            # Subtle chromatic RGB dispersion offset
-            cv2.polylines(canvas, [pts + np.array([2, 0], dtype=np.int32)], True, (c_norm[0] * 0.45, 0.0, 0.0), thick, cv2.LINE_AA)
-            cv2.polylines(canvas, [pts + np.array([-2, 0], dtype=np.int32)], True, (0.0, 0.0, c_norm[2] * 0.45), thick, cv2.LINE_AA)
-            cv2.polylines(canvas, [pts], True, c_norm, thick, cv2.LINE_AA)
-            cv2.polylines(canvas, [pts], True, (0.94, 0.97, 1.0), max(1, thick // 3), cv2.LINE_AA)
+        # Silky analytical SDF holographic tilted halo rings with RGB chromatic prism split
+        for ri in range(4):
+            rf = ri / 3.0
+            rx = 0.36 + ri * 0.14
+            tilt = phase * (1 if ri % 2 == 0 else -1) + ri * 0.82
+            ca, sa = math.cos(tilt), math.sin(tilt)
+            xr = xx * ca - yy * sa
+            yr = xx * sa + yy * ca
+            squish = 0.42 + 0.46 * (0.5 + 0.5 * math.sin(phase * (1 if ri < 2 else -2) + ri * 1.25))
+            d_ring = torch.abs(torch.sqrt(xr * xr + (yr / max(0.24, squish)) ** 2 + 1e-6) - rx)
+            # Soft chromatic RGB SDF split
+            disp = 0.011 + 0.006 * math.sin(phase + ri)
+            g_r = torch.exp(-((d_ring - disp) ** 2) / 0.00048)
+            g_g = torch.exp(-(d_ring ** 2) / 0.00042)
+            g_b = torch.exp(-((d_ring + disp) ** 2) / 0.00048)
+            wide = torch.exp(-(d_ring ** 2) / 0.0085)
+            col = _mix3(c0, c1, c2, torch.clamp(torch.full_like(xx, rf), 0.0, 1.0))
+            img[..., 0] += g_r * 0.52 + col[..., 0] * (g_g * 0.55 + wide * 0.28)
+            img[..., 1] += g_g * 0.52 + col[..., 1] * (g_g * 0.55 + wide * 0.28)
+            img[..., 2] += g_b * 0.52 + col[..., 2] * (g_g * 0.55 + wide * 0.28)
 
-    else:  # velvet_bokeh_storm (fast ROI soft radial bokeh orbs)
-        bx, by, bz, br, bspd, boff, bcol = bokeh_pts
-        n_b = len(bx)
-        for i in range(n_b):
-            cx_f = (bx[i] + 0.14 * math.sin(phase * bspd[i] + boff[i])) * w
-            cy_f = (by[i] + 0.12 * math.cos(phase * bspd[i] + boff[i] * 1.3)) * h
-            pulse = 0.72 + 0.28 * math.sin(phase * 2.0 + boff[i])
-            rad = max(6, int(br[i] * (min(w, h) / 1080.0) * pulse))
-            x0 = max(0, int(cx_f) - rad)
-            y0 = max(0, int(cy_f) - rad)
-            x1 = min(w, int(cx_f) + rad + 1)
-            y1 = min(h, int(cy_f) + rad + 1)
-            if x1 <= x0 or y1 <= y0:
-                continue
-            yy, xx = np.ogrid[y0:y1, x0:x1]
-            dist2 = ((xx - cx_f) ** 2 + (yy - cy_f) ** 2) / float(max(1, rad * rad))
-            mask = np.clip(1.0 - dist2, 0.0, 1.0)
-            falloff = (mask * mask * (0.42 + 0.58 * (1.0 - np.abs(dist2 - 0.72) * 0.65))).astype(np.float32)
-            col = sample_pal(pal, float(bcol[i]))
-            intensity = (0.28 + 0.42 * float(bz[i])) * pulse
-            canvas[y0:y1, x0:x1, 0] += falloff * (col[0] / 255.0) * intensity
-            canvas[y0:y1, x0:x1, 1] += falloff * (col[1] / 255.0) * intensity
-            canvas[y0:y1, x0:x1, 2] += falloff * (col[2] / 255.0) * intensity
+    else:  # velvet_bokeh_storm (Creamy Optical Cinema Bokeh + Light Leaks)
+        # Soft sweeping atmospheric light-leak wash
+        wash = torch.exp(-((yy + 0.35 * torch.sin(xx * 1.1 + phase)) ** 2) / 0.45) * 0.14
+        img += _mix3(c0, c1, c2, torch.clamp(0.5 + 0.45 * torch.sin(xx * 0.7 - phase), 0.0, 1.0)) * wash.unsqueeze(-1)
+        bx, by, bz, br, bspd, boff, bcol = bokeh_params
+        for k in range(len(bx)):
+            px = (float(bx[k]) * 2.0 - 1.0) * 1.35 + 0.24 * math.sin(phase * float(bspd[k]) + float(boff[k]))
+            py = (float(by[k]) * 2.0 - 1.0) * 0.92 + 0.18 * math.cos(phase * float(bspd[k]) + float(boff[k]) * 1.3)
+            pulse = 0.72 + 0.28 * math.sin(phase * 2.0 + float(boff[k]))
+            rad = (0.045 + float(br[k]) * 0.16) * pulse
+            d = torch.sqrt((xx - px) ** 2 + (yy - py) ** 2 + 1e-6) / max(0.01, rad)
+            # Authentic optical bokeh shape: creamy interior + gentle bright ring rim + soft outer feather
+            disc = torch.clamp(1.0 - d * d, 0.0, 1.0) ** 1.35
+            rim = torch.exp(-((d - 0.86) ** 2) / 0.032) * 0.65
+            orb = (disc * 0.62 + rim * 0.48) * (0.20 + 0.42 * float(bz[k])) * pulse
+            mc = _mix3(c0, c1, c2, torch.full_like(xx, float(bcol[k])))
+            img += mc * orb.unsqueeze(-1)
 
-    canvas = np.clip(canvas, 0.0, 1.0)
-    return apply_bloom_rgb(canvas, glow_strength=glow)
+    return img
 
 
 def render_overlay_clip(
@@ -383,29 +304,31 @@ def render_overlay_clip(
     output_format="mp4_screen",
 ):
     pal = PALETTES.get(palette_name, PALETTES["aurora_cyan"])
+    c0 = torch.tensor(pal[0], device=DEVICE, dtype=torch.float32) / 255.0
+    c1 = torch.tensor(pal[1], device=DEVICE, dtype=torch.float32) / 255.0
+    c2 = torch.tensor(pal[2], device=DEVICE, dtype=torch.float32) / 255.0
     total_frames = max(30, int(round(fps * loop_sec)))
 
-    rng = np.random.default_rng(42)
-    # Deterministic galaxy particles
-    n_g = 900
-    g_arm = rng.integers(0, 3, size=n_g)
-    g_r = 0.18 + (rng.random(n_g) ** 0.78) * 1.48
-    g_theta = g_arm * (2.0 * math.pi / 3.0) + g_r * 2.35 + rng.normal(0.0, 0.24, size=n_g)
-    g_y = rng.normal(0.0, 0.12, size=n_g) * (1.1 - g_r * 0.35)
-    g_col = np.clip(g_r / 1.65, 0.0, 1.0)
-    g_sz = 1.6 + rng.random(n_g) * 5.2
-    galaxy_pts = (g_r.astype(np.float32), g_theta.astype(np.float32), g_y.astype(np.float32), g_col.astype(np.float32), g_sz.astype(np.float32))
+    # On CPU fallback, compute shaders at half res and smoothly bilinearly upsample
+    render_scale = 1.0 if HAS_CUDA else 0.5
+    sw = max(320, int(round(width * render_scale)))
+    sh = max(320, int(round(height * render_scale)))
+    aspect = float(width) / float(max(1, height))
 
-    # Deterministic bokeh orbs
-    n_b = 75
-    b_x = rng.uniform(0.02, 0.98, size=n_b).astype(np.float32)
-    b_y = rng.uniform(0.04, 0.96, size=n_b).astype(np.float32)
-    b_z = rng.uniform(0.25, 1.0, size=n_b).astype(np.float32)
-    b_r = (14.0 + b_z * 54.0).astype(np.float32)
+    y_lin = torch.linspace(-1.0, 1.0, sh, device=DEVICE, dtype=torch.float32)
+    x_lin = torch.linspace(-aspect, aspect, sw, device=DEVICE, dtype=torch.float32)
+    yy, xx = torch.meshgrid(y_lin, x_lin, indexing="ij")
+
+    rng = np.random.default_rng(7)
+    n_b = 46
+    b_x = rng.uniform(0.0, 1.0, size=n_b).astype(np.float32)
+    b_y = rng.uniform(0.0, 1.0, size=n_b).astype(np.float32)
+    b_z = rng.uniform(0.2, 1.0, size=n_b).astype(np.float32)
+    b_r = rng.uniform(0.2, 1.0, size=n_b).astype(np.float32)
     b_spd = rng.integers(1, 3, size=n_b).astype(np.float32)
     b_off = rng.uniform(0.0, 2.0 * math.pi, size=n_b).astype(np.float32)
     b_col = rng.uniform(0.0, 1.0, size=n_b).astype(np.float32)
-    bokeh_pts = (b_x, b_y, b_z, b_r, b_spd, b_off, b_col)
+    bokeh_params = (b_x, b_y, b_z, b_r, b_spd, b_off, b_col)
 
     is_alpha = output_format == "webm_alpha"
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
@@ -416,7 +339,7 @@ def render_overlay_clip(
             "-f", "rawvideo", "-pix_fmt", "rgba",
             "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
             "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
-            "-auto-alt-ref", "0", "-crf", "24", "-b:v", "0",
+            "-auto-alt-ref", "0", "-crf", "22", "-b:v", "0",
             "-row-mt", "1", "-deadline", "good", "-cpu-used", "3",
             out_path,
         ]
@@ -424,9 +347,9 @@ def render_overlay_clip(
     else:
         enc = detect_mp4_encoder()
         if enc == "h264_nvenc":
-            vargs = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-pix_fmt", "yuv420p"]
+            vargs = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "18", "-pix_fmt", "yuv420p"]
         else:
-            vargs = ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+            vargs = ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p"]
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -438,30 +361,51 @@ def render_overlay_clip(
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     t0 = time.time()
-    print(f"🎬 Rendering {style} | {palette_name} | {width}x{height} @ {fps}fps ({total_frames} frames) | {encoder_label} ...")
+    print(f"🎬 [CUDA Shader] {style} | {palette_name} | {width}x{height} @ {fps}fps ({total_frames} frames) | {GPU_NAME} | {encoder_label}")
+
+    dither_amp = 0.35 / 255.0
+    sub_step = (2.0 * math.pi / total_frames) * 0.35
 
     try:
-        for f_idx in range(total_frames):
-            rgb_f = render_frame_rgb(
-                style, f_idx, total_frames, width, height, pal, glow, galaxy_pts, bokeh_pts
-            )
-            if is_alpha:
-                max_c = np.max(rgb_f, axis=2)
-                alpha_f = np.clip(max_c * 1.38, 0.0, 1.0)
-                safe_a = np.maximum(alpha_f[..., None], 0.06)
-                straight_rgb = np.clip(rgb_f / safe_a, 0.0, 1.0)
-                rgba_u8 = np.empty((height, width, 4), dtype=np.uint8)
-                rgba_u8[..., :3] = (straight_rgb * 255.0).astype(np.uint8)
-                rgba_u8[..., 3] = (alpha_f * 255.0).astype(np.uint8)
-                proc.stdin.write(rgba_u8.tobytes())
-            else:
-                rgb_u8 = (np.clip(rgb_f, 0.0, 1.0) * 255.0).astype(np.uint8)
-                proc.stdin.write(rgb_u8.tobytes())
+        with torch.inference_mode():
+            for f_idx in range(total_frames):
+                base_phase = 2.0 * math.pi * (f_idx / total_frames)
+                # 3-tap temporal motion blur for cinema-smooth silk flow at 60fps
+                s_prev = _render_shader_sample(style, xx, yy, base_phase - sub_step, c0, c1, c2, bokeh_params)
+                s_curr = _render_shader_sample(style, xx, yy, base_phase, c0, c1, c2, bokeh_params)
+                s_next = _render_shader_sample(style, xx, yy, base_phase + sub_step, c0, c1, c2, bokeh_params)
+                hdr = s_prev * 0.24 + s_curr * 0.52 + s_next * 0.24
+                rgb_t = _apply_bloom_and_tonemap(hdr, glow_strength=glow)
 
-            if (f_idx + 1) % max(30, total_frames // 5) == 0 or f_idx == total_frames - 1:
-                elapsed = max(0.01, time.time() - t0)
-                pct = int((f_idx + 1) / total_frames * 100)
-                print(f"   {pct}% ({f_idx + 1}/{total_frames}) · {(f_idx + 1) / elapsed:.1f} fps")
+                if sw != width or sh != height:
+                    rgb_t = F.interpolate(
+                        rgb_t.permute(2, 0, 1).unsqueeze(0),
+                        size=(height, width),
+                        mode="bilinear",
+                        align_corners=False,
+                    ).squeeze(0).permute(1, 2, 0)
+
+                # Anti-banding micro dither on dark velvet gradients
+                dither = (torch.rand((height, width, 1), device=DEVICE, dtype=torch.float32) - 0.5) * dither_amp
+                rgb_t = torch.clamp(rgb_t + dither, 0.0, 1.0)
+
+                if is_alpha:
+                    max_c = rgb_t.amax(dim=2)
+                    alpha_t = torch.clamp(max_c * 1.45, 0.0, 1.0)
+                    safe_a = torch.clamp(alpha_t.unsqueeze(-1), min=0.06)
+                    straight = torch.clamp(rgb_t / safe_a, 0.0, 1.0)
+                    rgba_t = torch.cat((straight, alpha_t.unsqueeze(-1)), dim=2)
+                    out_bytes = (rgba_t * 255.0).to(torch.uint8).cpu().numpy().tobytes()
+                else:
+                    out_bytes = (rgb_t * 255.0).to(torch.uint8).cpu().numpy().tobytes()
+
+                proc.stdin.write(out_bytes)
+
+                if (f_idx + 1) % max(30, total_frames // 5) == 0 or f_idx == total_frames - 1:
+                    elapsed = max(0.01, time.time() - t0)
+                    pct = int((f_idx + 1) / total_frames * 100)
+                    print(f"   {pct}% ({f_idx + 1}/{total_frames}) · {(f_idx + 1) / elapsed:.1f} fps")
+
         proc.stdin.close()
         rc = proc.wait()
         if rc != 0:
@@ -479,7 +423,7 @@ def render_overlay_clip(
 export function generate3dOverlayNotebookJson(): string {
   const engineCode = generate3dOverlayPython();
   const cellSetup = [
-    '# 1) เชื่อม Google Drive เพื่อเก็บคลังคลิป 3D Overlay และติดตั้งไลบรารี\n',
+    '# 1) เชื่อม Google Drive เพื่อเก็บคลังคลิป 3D Shader Overlay ระดับซินีม่า (60fps)\n',
     'import os\n',
     'try:\n',
     '    from google.colab import drive\n',
@@ -489,26 +433,25 @@ export function generate3dOverlayNotebookJson(): string {
     '    print("⚠️ ไม่ได้เชื่อมต่อ Google Drive (จะบันทึกไว้ที่ /content/MixImage_3D_Overlays แทน):", e)\n',
     '    OUTPUT_DIR = "/content/MixImage_3D_Overlays"\n',
     'os.makedirs(OUTPUT_DIR, exist_ok=True)\n',
-    '!pip -q install opencv-python-headless numpy\n',
     '\n',
     `engine_code = ${JSON.stringify(engineCode)}\n`,
     'with open("overlay_3d_engine.py", "w", encoding="utf-8") as f:\n',
     '    f.write(engine_code)\n',
     '\n',
     'import overlay_3d_engine as ov3d\n',
-    'print(f"✅ พร้อมใช้งาน! GPU: {ov3d.GPU_NAME} | โฟลเดอร์ปลายทาง: {OUTPUT_DIR}")\n',
+    'print(f"✅ พร้อมใช้งาน! CUDA Shader Engine on {ov3d.GPU_NAME} | โฟลเดอร์ปลายทาง: {OUTPUT_DIR}")\n',
   ];
 
   const cellRender = [
-    '#@title 2) เลือกสไตล์ 3D แล้วกด ▶ Run เพื่อเจนคลังลูปไร้รอยต่อเก็บลง Google Drive\n',
+    '#@title 2) เลือกสไตล์ 3D Volumetric Shader แล้วกด ▶ Run เพื่อเจนเก็บลง Google Drive\n',
     'STYLE = "aurora_ribbon_3d" #@param ["aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
     'PALETTE = "aurora_cyan" #@param ["aurora_cyan", "sunset_gold", "midnight_violet", "cyber_magenta", "emerald_ice"]\n',
-    'RESOLUTION = "1080x1080 (1:1)" #@param ["1080x1080 (1:1)", "1920x1080 (16:9)", "1080x1920 (9:16)"]\n',
+    'RESOLUTION = "1920x1080 (16:9)" #@param ["1920x1080 (16:9)", "1080x1080 (1:1)", "1080x1920 (9:16)"]\n',
     'FPS = 60 #@param [30, 60] {type:"raw"}\n',
     'LOOP_SEC = 10 #@param {type:"slider", min:6, max:20, step:2}\n',
     'GLOW = 1.0 #@param {type:"slider", min:0.4, max:1.8, step:0.1}\n',
     'FORMAT = "mp4_screen" #@param ["mp4_screen", "webm_alpha"]\n',
-    'BATCH_ALL_6_STYLES = False #@param {type:"boolean"}\n',
+    'BATCH_ALL_6_STYLES = True #@param {type:"boolean"}\n',
     '\n',
     'import os\n',
     'import overlay_3d_engine as ov3d\n',
@@ -518,7 +461,7 @@ export function generate3dOverlayNotebookJson(): string {
     'targets = ov3d.STYLE_KEYS if BATCH_ALL_6_STYLES else [STYLE]\n',
     '\n',
     'for st in targets:\n',
-    '    fname = f"overlay3d_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}"\n',
+    '    fname = f"shader3d_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}"\n',
     '    out_path = os.path.join(OUTPUT_DIR, fname)\n',
     '    ov3d.render_overlay_clip(\n',
     '        style=st,\n',
@@ -532,7 +475,7 @@ export function generate3dOverlayNotebookJson(): string {
     '        output_format=FORMAT,\n',
     '    )\n',
     '\n',
-    'print("\\n🎉 เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วกดปุ่ม \\"ใช้เป็น 3D Overlay\\" ได้เลยครับ!")\n',
+    'print("\\n🎉 เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วกดปุ่ม \\"✦ ใช้เป็น 3D Overlay\\" ได้เลยครับ!")\n',
   ];
 
   const notebook = {
@@ -555,12 +498,14 @@ export function generate3dOverlayNotebookJson(): string {
         cell_type: 'markdown',
         metadata: {},
         source: [
-          '# MixImage Studio — คลังสร้างคลิป 3D Overlay Loop ไร้รอยต่อ (Colab GPU → Google Drive)\n',
+          '# MixImage Studio — Cinema-Grade PyTorch CUDA 3D Shader Library (L4 GPU → Google Drive)\n',
           '\n',
-          '1. ไปที่เมนู **Runtime → Change runtime type → L4 GPU** *(แนะนำสุด: แปลง `h264_nvenc` ไวมากและประหยัดโควตา CU)* หรือเลือก **T4 GPU**\n',
-          '2. กด **▶ Run** เซลล์ที่ 1 เพื่อเชื่อมต่อ Google Drive (ไฟล์จะเก็บที่ `MyDrive/MixImage_3D_Overlays/`)\n',
-          '3. เลือกสไตล์ 3D / โทนสี / รูปแบบไฟล์ (`mp4_screen` เร็วสุดใช้โหมด **Screen**, หรือ `webm_alpha` พื้นใสใช้โหมด **Alpha**) แล้วกด **▶ Run** เซลล์ที่ 2\n',
-          '4. กลับไปที่ [MixImage Studio (Staging)](https://dev.miximage.shop/) → เปิดแท็บ **Google Drive** → กดปุ่ม **ใช้เป็น 3D Overlay** เพื่อนำมาซ้อนทับเพลงไหนก็ได้ทันที!\n',
+          'อัปเกรดเป็น **Per-pixel Volumetric Shader แท้บน GPU** (ไม่มีเส้นหยัก/เหลี่ยมแข็ง) พร้อม **3-tap Motion Blur + ACES Filmic Tone Mapping + Anti-banding Dither** 60fps วนลูปไร้รอยต่อ!\n',
+          '\n',
+          '1. ไปที่ **Runtime → Change runtime type → L4 GPU**\n',
+          '2. กด **▶ Run** เซลล์ที่ 1 เพื่อเชื่อม Google Drive (`MyDrive/MixImage_3D_Overlays/`)\n',
+          '3. กด **▶ Run** เซลล์ที่ 2 (เปิด `BATCH_ALL_6_STYLES` ไว้ให้แล้ว — เจนรวดเดียวครบ 6 แบบสุดเนียน!)\n',
+          '4. กลับไปที่ [MixImage Studio (Staging)](https://dev.miximage.shop/) → แท็บ **Google Drive** → กด **✦ ใช้เป็น 3D Overlay** *(ปิดคลื่นเสียงในเว็บได้ถ้าอยากเน้นแสง 3D ล้วนๆ!)*\n',
         ],
       },
       {
