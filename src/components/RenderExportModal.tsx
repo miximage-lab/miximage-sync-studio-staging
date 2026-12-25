@@ -157,6 +157,8 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
   const [isCheckingColab, setIsCheckingColab] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [colabDirectUrl, setColabDirectUrl] = useState<string | null>(null);
+  const [saveToColabDrive, setSaveToColabDrive] = useState<boolean>(true);
+  const [colabSavedDrivePath, setColabSavedDrivePath] = useState<string | null>(null);
   const [status, setStatus] = useState<RenderStatus>('idle');
   const [progressPct, setProgressPct] = useState(0);
   const [statusText, setStatusText] = useState('');
@@ -286,6 +288,7 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
     setErrorMsg(null);
     setFallbackNotice(null);
     setColabDirectUrl(null);
+    setColabSavedDrivePath(null);
     setDriveSavedName(null);
     setDriveSaveError(null);
     setOverwriteCandidate(null);
@@ -560,6 +563,7 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       setErrorMsg(null);
       setFallbackNotice(null);
       setColabDirectUrl(null);
+      setColabSavedDrivePath(null);
       setStatus('rendering');
       setProgressPct(0);
       setStatusText('กำลังเตรียมข้อมูลคลื่นความถี่เบสและตัวเข้ารหัส MP4...');
@@ -567,14 +571,15 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
       const isOverlayActive = Boolean(
         overlayConfig?.enabled && overlayVideoSrc && overlayConfig.opacity > 0.005
       );
+      const isAlphaOverlay = Boolean(isOverlayActive && overlayConfig?.blendMode === 'normal');
       const normalizedColab = saveColabUrl(colabUrl);
       const shouldTryColab =
-        !isOverlayActive &&
+        !isAlphaOverlay &&
         (engineMode === 'colab' || (engineMode === 'auto' && Boolean(normalizedColab)));
 
-      if (isOverlayActive && engineMode !== 'local') {
+      if (isAlphaOverlay && engineMode !== 'local') {
         setFallbackNotice(
-          'เปิดใช้ 3D Overlay อยู่ — ระบบใช้โหมดเรนเดอร์บนเครื่อง (WebCodecs) เพื่อซ้อนเลเยอร์ 3D / Alpha ให้ตรงกับพรีวิว 100%'
+          'เปิดใช้ 3D Overlay พื้นใส (WebM Alpha) อยู่ — ระบบใช้ WebCodecs บนเครื่องเพื่อรักษาความโปร่งใสให้ตรงพรีวิว 100%'
         );
       }
 
@@ -587,6 +592,11 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
 
         try {
           setStatusText('กำลังเชื่อมต่อ Google Colab GPU...');
+          const canBlendOvOnColab =
+            isOverlayActive &&
+            overlayConfig &&
+            (overlayConfig.blendMode === 'screen' || overlayConfig.blendMode === 'lighter');
+          const outFileName = getOutputFileName('mp4');
           const colabRes = await renderVideoOnColab({
             colabUrl: normalizedColab,
             payload: {
@@ -605,9 +615,22 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
               showWaveform,
               waveformLayout,
               durationSec,
+              saveToDrive: Boolean(saveToColabDrive && colabHealth?.driveMounted),
+              outputFileName: outFileName,
+              ...(canBlendOvOnColab && overlayConfig
+                ? {
+                    overlayBlendMode: overlayConfig.blendMode as 'screen' | 'lighter',
+                    overlayOpacity: overlayConfig.opacity,
+                    overlayScale: overlayConfig.scale,
+                    overlaySpeed: overlayConfig.speed,
+                    overlayLoopMode: overlayConfig.loopMode,
+                    overlayFitMode: overlayConfig.fitMode,
+                  }
+                : {}),
             },
             imageEl,
             videoSrc,
+            overlayVideoSrc: canBlendOvOnColab ? overlayVideoSrc : null,
             audioSamples,
             audioBuffer,
             audioSampleRate,
@@ -641,14 +664,27 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
             extension: 'mp4',
             label: 'MP4',
           };
-          const url = URL.createObjectURL(colabRes.blob);
-          renderedBlobRef.current = colabRes.blob;
-          setVideoUrl(url);
+          if (colabRes.directDownloadUrl) {
+            setColabDirectUrl(colabRes.directDownloadUrl);
+          }
+          if (colabRes.driveSaved && colabRes.drivePath) {
+            setColabSavedDrivePath(colabRes.drivePath);
+          }
+          if (colabRes.blob) {
+            const url = URL.createObjectURL(colabRes.blob);
+            renderedBlobRef.current = colabRes.blob;
+            setVideoUrl(url);
+          } else {
+            renderedBlobRef.current = null;
+            setVideoUrl(null);
+          }
           setVideoFormat(mp4Format);
           setProgressPct(100);
           setStatus('done');
           setStatusText(
-            `☁️ เรนเดอร์ด้วย Colab ${colabRes.gpu} (${colabRes.encoder}) ความยาว ${formatTime(durationSec)} เสร็จสมบูรณ์!`
+            colabRes.driveSaved
+              ? `💾 เรนเดอร์ด้วย Colab ${colabRes.gpu} (${colabRes.encoder}) และเซฟตรงลง Google Drive สำเร็จ!`
+              : `☁️ เรนเดอร์ด้วย Colab ${colabRes.gpu} (${colabRes.encoder}) ความยาว ${formatTime(durationSec)} เสร็จสมบูรณ์!`
           );
           return;
         } catch (colabErr) {
@@ -1043,7 +1079,7 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
                     }`}
                   >
                     {colabHealth.ok
-                      ? `🟢 ${colabHealth.gpu} (${colabHealth.encoder})`
+                      ? `🟢 ${colabHealth.gpu} (${colabHealth.encoder})${colabHealth.driveMounted ? ' · 💾 Drive' : ''}`
                       : '⚪ Colab ออฟไลน์'}
                   </span>
                 )}
@@ -1124,6 +1160,22 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
                         ? ' — หากกดเรนเดอร์ตอนนี้ ระบบจะสลับมาใช้บนเครื่องให้อัตโนมัติ'
                         : ''}
                     </p>
+                  )}
+
+                  {colabHealth?.ok && colabHealth.driveMounted && (
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-engraved cursor-pointer select-none px-1">
+                      <input
+                        type="checkbox"
+                        checked={saveToColabDrive}
+                        onChange={(e) => setSaveToColabDrive(e.target.checked)}
+                        className="accent-slate-900 rounded"
+                      />
+                      <span>
+                        💾 เซฟไฟล์ .MP4 ตรงลง Google Drive (
+                        <span className="font-mono text-[10.5px]">MyDrive/MixImage_3D_Renders</span>
+                        ) — ไม่ต้องโหลดผ่าน Tunnel
+                      </span>
+                    </label>
                   )}
 
                   {!colabUrl.trim() && engineMode === 'auto' && (
@@ -1398,6 +1450,35 @@ export const RenderExportModal = React.memo<RenderExportModalProps>(({
                     <span>โหลดตรง .MP4</span>
                   </a>
                 </div>
+              )}
+            </div>
+          )}
+
+          {status === 'done' && !videoUrl && colabSavedDrivePath && (
+            <div className="flex flex-col gap-3">
+              <div className="metal-well-3d rounded-2xl p-4 flex flex-col gap-2 text-xs text-engraved">
+                <div className="font-bold flex items-center gap-1.5 text-emerald-950">
+                  <Check className="w-4 h-4 text-emerald-800 shrink-0" aria-hidden="true" />
+                  <span>บันทึกวิดีโอตรงลง Google Drive เรียบร้อยแล้ว!</span>
+                </div>
+                <p className="font-mono text-[11px] break-all text-engraved-sub">
+                  {colabSavedDrivePath}
+                </p>
+                <p className="text-[11px] text-engraved-sub">
+                  เปิดดูไฟล์ความคมชัดเต็มได้ทันทีจากแท็บ <strong>Google Drive</strong> ในแอป หรือกดดาวน์โหลดสำรองเข้าเครื่องด้านล่าง
+                </p>
+              </div>
+              {colabDirectUrl && (
+                <a
+                  href={colabDirectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={getOutputFileName('mp4')}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-active text-sm font-semibold transition-all"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>ดาวน์โหลดสำรอง .MP4 เข้าเครื่อง</span>
+                </a>
               )}
             </div>
           )}

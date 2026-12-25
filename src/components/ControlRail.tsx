@@ -1040,15 +1040,21 @@ export const ControlRail = React.memo<ControlRailProps>(({
                 className={`px-1.5 py-1.5 rounded-lg text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
                   active
                     ? 'metal-btn-active'
-                    : item.isSilkyFlow
-                      ? 'metal-btn-3d border-sky-700/55'
-                      : item.isDjSmooth
-                        ? 'metal-btn-3d border-slate-700/70'
-                        : 'metal-btn-3d'
+                    : item.is3dGpu
+                      ? 'metal-btn-3d border-violet-700/60'
+                      : item.isSilkyFlow
+                        ? 'metal-btn-3d border-sky-700/55'
+                        : item.isDjSmooth
+                          ? 'metal-btn-3d border-slate-700/70'
+                          : 'metal-btn-3d'
                 }`}
               >
                 <div className="text-[11px] font-semibold truncate">
-                  {item.isSilkyFlow ? `✦ ${item.label}` : item.label}
+                  {item.is3dGpu
+                    ? `🧊 ${item.label}`
+                    : item.isSilkyFlow
+                      ? `✦ ${item.label}`
+                      : item.label}
                 </div>
               </button>
             );

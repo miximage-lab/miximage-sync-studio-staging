@@ -25,7 +25,13 @@ export type WaveformStyle =
   | 'velvet_nebula'
   | 'liquid_pearls'
   | 'cinematic_horizon'
-  | 'orbital_silk_ring';
+  | 'orbital_silk_ring'
+  | '3d_horizon_wave'
+  | '3d_chrome_torus'
+  | '3d_aurora_ribbons'
+  | '3d_particle_tunnel'
+  | '3d_prism_gyro'
+  | '3d_spectrum_city';
 
 export type ColorThemeCategory = 'classic' | 'twotone' | 'gradient';
 
@@ -559,6 +565,7 @@ export const WAVEFORM_STYLES: Array<{
   description: string;
   isDjSmooth?: boolean;
   isSilkyFlow?: boolean;
+  is3dGpu?: boolean;
 }> = [
   {
     key: 'bars_3d',
@@ -702,6 +709,43 @@ export const WAVEFORM_STYLES: Array<{
     label: 'วงแหวนคลื่นไหม',
     description: 'วงแหวนคลื่นไหมสมมาตรสองชั้น วางครอบโลโก้หรือหน้าปกได้ลงตัว',
     isSilkyFlow: true,
+  },
+  // 6 New Audio-Reactive TRUE 3D Waveforms (Preview Canvas 3D + Colab L4 GPU)
+  {
+    key: '3d_horizon_wave',
+    label: 'คลื่นทะเล 3D',
+    description: 'ตารางคลื่น 3 มิติสไตล์ซินธ์เวฟ กระเพื่อมตามสเปกตรัมเสียงจริงทั้งผืน',
+    is3dGpu: true,
+  },
+  {
+    key: '3d_chrome_torus',
+    label: 'วงแหวนเกลียว 3D',
+    description: 'เงื่อนเกลียว 3 มิติหมุนพริ้ว ขยายตัวและเปล่งแสงตามเสียงดนตรีจริง',
+    is3dGpu: true,
+  },
+  {
+    key: '3d_aurora_ribbons',
+    label: 'ริบบิ้นแสงเหนือ 3D',
+    description: 'ริบบิ้นแสง 3 มิติ 5 ชั้นต่างความลึก พริ้วสลับตามย่านความถี่สด',
+    is3dGpu: true,
+  },
+  {
+    key: '3d_particle_tunnel',
+    label: 'อุโมงค์ละอองแสง 3D',
+    description: 'อุโมงค์วงแหวนพลังงานและละอองดาว 3 มิติขยายตัวตามจังหวะเพลงจริง',
+    is3dGpu: true,
+  },
+  {
+    key: '3d_prism_gyro',
+    label: 'วงแหวนปริซึม 3D',
+    description: 'วงแหวนไจโร 3 มิติ 4 แกนหมุนซ้อน แยกเฉดสีตามความแรงเสียง',
+    is3dGpu: true,
+  },
+  {
+    key: '3d_spectrum_city',
+    label: 'เมืองแท่งแก้ว 3D',
+    description: 'เสาแก้วสเปกตรัม 3 มิติเรียงซ้อนหลายแถวมีมิติความลึกและแสงสะท้อน',
+    is3dGpu: true,
   },
 ];
 

@@ -53,8 +53,8 @@ test('ASPECT_RATIOS defines all 7 required 1080p Full HD ratios', () => {
   assert.equal(ASPECT_RATIOS['3:2'].height, 1080);
 });
 
-test('WAVEFORM_STYLES defines 26 styles (incl. 5 DJ smooth + 6 Silky Flow) and COLOR_THEMES defines 4 classic + 5 two-tone + 5 gradient presets', () => {
-  assert.equal(WAVEFORM_STYLES.length, 26);
+test('WAVEFORM_STYLES defines 32 styles (incl. 5 DJ smooth + 6 Silky Flow + 6 3D GPU) and COLOR_THEMES defines 4 classic + 5 two-tone + 5 gradient presets', () => {
+  assert.equal(WAVEFORM_STYLES.length, 32);
   const djStyles = WAVEFORM_STYLES.filter((s) => s.isDjSmooth);
   assert.equal(djStyles.length, 5);
   assert.deepEqual(
@@ -64,6 +64,19 @@ test('WAVEFORM_STYLES defines 26 styles (incl. 5 DJ smooth + 6 Silky Flow) and C
 
   const silkyStyles = WAVEFORM_STYLES.filter((s) => s.isSilkyFlow);
   assert.equal(silkyStyles.length, 6);
+  const gpu3dStyles = WAVEFORM_STYLES.filter((s) => s.is3dGpu);
+  assert.equal(gpu3dStyles.length, 6);
+  assert.deepEqual(
+    gpu3dStyles.map((s) => s.key),
+    [
+      '3d_horizon_wave',
+      '3d_chrome_torus',
+      '3d_aurora_ribbons',
+      '3d_particle_tunnel',
+      '3d_prism_gyro',
+      '3d_spectrum_city',
+    ]
+  );
   assert.deepEqual(
     silkyStyles.map((s) => s.key),
     [

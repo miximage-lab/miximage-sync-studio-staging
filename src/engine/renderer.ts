@@ -2290,6 +2290,324 @@ export function renderStudioFrame(
       oCtx.arc(px, py, cardinalR, 0, Math.PI * 2);
     }
     oCtx.fill();
+  } else if (style === '3d_horizon_wave') {
+    // 27. TRUE 3D Audio-Reactive Neon Horizon Wave Mesh
+    const cols = 30;
+    const rows = 16;
+    const profile = buildModeProfile(cols, {
+      bandStart: 0.0,
+      bandSpan: 0.9,
+      gamma: 0.92,
+      smoothPasses: 3,
+      edgeFloor: 0.08,
+    });
+    const avgE = profile.reduce((acc, v) => acc + v, 0) / Math.max(1, cols);
+    const fov = Math.min(w, h) * 0.56 * ((wfScaleX + wfScaleY) * 0.5);
+    const scrollFrac = ((timeSec * (animMode === 'recorder' ? 1.15 : 0.72)) % 1 + 1) % 1;
+    const grid: Array<Array<[number, number, number]>> = [];
+    for (let r = 0; r < rows; r++) {
+      const z = 1.05 + (r + (1 - scrollFrac)) * 0.28;
+      const depthFade = Math.max(0.08, Math.min(1, 1 - (z - 1.05) / 4.8));
+      const rowPts: Array<[number, number, number]> = [];
+      for (let c = 0; c < cols; c++) {
+        const u = c / (cols - 1);
+        const x3 = (u - 0.5) * 4.4 * wfScaleX;
+        const ripple = Math.sin(u * Math.PI * 4 - r * 0.55 + timeSec * 2.8) * 0.14;
+        const specH = profile[c] * (0.55 + 0.65 * depthFade) * 1.12 * wfScaleY;
+        const y3 = 0.52 - specH - ripple * (0.35 + avgE * 0.65);
+        const sc = fov / z;
+        rowPts.push([x3 * sc, y3 * sc, depthFade]);
+      }
+      grid.push(rowPts);
+    }
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    for (let r = rows - 1; r >= 0; r--) {
+      const fade = grid[r][0][2];
+      const rowCol = sampleColor3(c2, cMid, c1, fade);
+      oCtx.strokeStyle = rgbStr(rowCol, Math.min(0.96, 0.22 + fade * 0.82));
+      oCtx.lineWidth = Math.max(1.0, (1.1 + fade * 2.6) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, grid[r], false, 0.5);
+      oCtx.stroke();
+      if (r < rows - 1) {
+        oCtx.lineWidth = Math.max(0.8, (0.8 + fade * 1.4) * scaleFactor);
+        oCtx.beginPath();
+        for (let c = 0; c < cols; c += 2) {
+          oCtx.moveTo(grid[r][c][0], grid[r][c][1]);
+          oCtx.lineTo(grid[r + 1][c][0], grid[r + 1][c][1]);
+        }
+        oCtx.stroke();
+      }
+    }
+    // Crisp glowing horizon base line
+    oCtx.strokeStyle = rgbStr(c1, 0.55 + avgE * 0.35);
+    oCtx.lineWidth = Math.max(1.2, 2.0 * scaleFactor);
+    oCtx.beginPath();
+    oCtx.moveTo(xStart, -Math.min(w, h) * 0.04 * wfScaleY);
+    oCtx.lineTo(xEnd, -Math.min(w, h) * 0.04 * wfScaleY);
+    oCtx.stroke();
+  } else if (style === '3d_chrome_torus') {
+    // 28. TRUE 3D Audio-Reactive Liquid Chrome Torus Knot
+    const segs = 132;
+    const profile = buildModeProfile(segs, {
+      bandStart: 0.0,
+      bandSpan: 0.88,
+      gamma: 0.94,
+      smoothPasses: 5,
+      edgeFloor: 0.16,
+    });
+    const avgE = profile.reduce((acc, v) => acc + v, 0) / Math.max(1, segs);
+    const fov = Math.min(w, h) * 0.52;
+    const ay = timeSec * 0.85;
+    const ax = 0.42 * Math.sin(timeSec * 0.6);
+    const cy = Math.cos(ay), sy = Math.sin(ay);
+    const cx = Math.cos(ax), sx = Math.sin(ax);
+    const nodes: Array<{ x: number; y: number; z: number; u: number; val: number }> = [];
+    for (let i = 0; i < segs; i++) {
+      const u = i / segs;
+      const t = u * Math.PI * 2;
+      const val = profile[i];
+      const rad = (0.58 + 0.22 * Math.cos(2 * t + timeSec * 1.4)) * (0.82 + val * 0.42 + avgE * 0.16);
+      const x0 = rad * Math.cos(3 * t) * wfScaleX;
+      const y0 = rad * Math.sin(3 * t) * wfScaleY;
+      const z0 = 0.34 * Math.sin(2 * t - timeSec * 1.1);
+      const xr = x0 * cy + z0 * sy;
+      const zr = -x0 * sy + z0 * cy;
+      const yr = y0 * cx - zr * sx;
+      const z2 = y0 * sx + zr * cx + 2.35;
+      const sc = fov / Math.max(0.6, z2);
+      nodes.push({ x: xr * sc, y: yr * sc, z: z2, u, val });
+    }
+    const drawOrder = nodes.map((_, i) => i).sort((a, b) => nodes[b].z - nodes[a].z);
+    oCtx.lineCap = 'round';
+    for (const i of drawOrder) {
+      const a = nodes[i];
+      const b = nodes[(i + 1) % segs];
+      const depthT = Math.max(0.08, Math.min(1, (3.2 - a.z) / 1.75));
+      const col = sampleColor3(c1, cMid, c2, (a.u + timeSec * 0.12) % 1);
+      oCtx.strokeStyle = rgbStr(col, 0.26 + 0.72 * depthT);
+      oCtx.lineWidth = Math.max(2, (5.2 + a.val * 9.5) * depthT * scaleFactor);
+      oCtx.beginPath();
+      oCtx.moveTo(a.x, a.y);
+      oCtx.lineTo(b.x, b.y);
+      oCtx.stroke();
+      oCtx.strokeStyle = `rgba(255, 255, 255, ${(0.2 + 0.65 * depthT).toFixed(2)})`;
+      oCtx.lineWidth = Math.max(1, (1.6 + a.val * 2.2) * depthT * scaleFactor);
+      oCtx.beginPath();
+      oCtx.moveTo(a.x, a.y);
+      oCtx.lineTo(b.x, b.y);
+      oCtx.stroke();
+    }
+  } else if (style === '3d_aurora_ribbons') {
+    // 29. TRUE 3D Stacked Perspective Aurora Silk Ribbons
+    const layers = 5;
+    const pts = 76;
+    const profile = buildModeProfile(pts, {
+      bandStart: 0.0,
+      bandSpan: 0.9,
+      gamma: 0.92,
+      smoothPasses: 6,
+      edgeFloor: 0.06,
+    });
+    const maxHh = wfH * 0.19;
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    for (let li = layers - 1; li >= 0; li--) {
+      const lf = li / Math.max(1, layers - 1);
+      const depthScale = 1.0 - lf * 0.26;
+      const yOffset = (lf - 0.5) * maxHh * 0.72;
+      const ribbonPts: Array<[number, number]> = [];
+      for (let i = 0; i < pts; i++) {
+        const u = i / (pts - 1);
+        const x = (u - 0.5) * spanW * depthScale;
+        const pIdx = Math.min(pts - 1, Math.max(0, Math.round((u + lf * 0.08) * (pts - 1)) % pts));
+        const wave =
+          Math.sin(u * Math.PI * 2.8 + timeSec * 1.9 + li * 0.85) * 0.22 +
+          Math.cos(u * Math.PI * 5.0 - timeSec * 1.2 + li * 1.3) * 0.11;
+        const y = yOffset - (profile[pIdx] * maxHh * (0.95 - lf * 0.18) + wave * maxHh * 0.65);
+        ribbonPts.push([x, y]);
+      }
+      const col = sampleColor3(c1, cMid, c2, lf);
+      oCtx.strokeStyle = rgbStr(col, 0.28 + (1 - lf) * 0.36);
+      oCtx.lineWidth = Math.max(4, (14 - lf * 2.1) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ribbonPts, false, 0.5);
+      oCtx.stroke();
+      oCtx.strokeStyle = rgbStr(col, 0.65 + (1 - lf) * 0.3);
+      oCtx.lineWidth = Math.max(2, (4.2 - lf * 0.55) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ribbonPts, false, 0.5);
+      oCtx.stroke();
+      oCtx.strokeStyle = `rgba(255, 255, 255, ${(0.72 - lf * 0.12).toFixed(2)})`;
+      oCtx.lineWidth = Math.max(1, 1.5 * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ribbonPts, false, 0.5);
+      oCtx.stroke();
+    }
+  } else if (style === '3d_particle_tunnel') {
+    // 30. TRUE 3D Audio-Reactive Energy Ring & Particle Tunnel
+    const rings = 9;
+    const avgProfile = buildModeProfile(24, {
+      bandStart: 0.0,
+      bandSpan: 0.9,
+      gamma: 0.94,
+      smoothPasses: 3,
+      edgeFloor: 0.12,
+    });
+    const avgE = avgProfile.reduce((acc, v) => acc + v, 0) / 24;
+    const baseR = Math.min(w, h) * 0.34;
+    const travel = ((timeSec * (0.48 + avgE * 0.38)) % 1 + 1) % 1;
+    oCtx.lineCap = 'round';
+    for (let r = rings - 1; r >= 0; r--) {
+      const depth = (r + (1 - travel)) / rings; // 0 = near, 1 = far
+      const inv = 1 - depth;
+      const sc = 0.22 + Math.pow(inv, 1.55) * 1.18;
+      const val = avgProfile[(r * 3) % avgProfile.length];
+      const rx = baseR * sc * wfScaleX * (0.9 + val * 0.34);
+      const ry = baseR * sc * wfScaleY * (0.9 + val * 0.34);
+      const col = sampleColor3(c2, cMid, c1, inv);
+      oCtx.strokeStyle = rgbStr(col, Math.min(0.95, 0.14 + inv * 0.82));
+      oCtx.lineWidth = Math.max(1.2, (1.4 + inv * 3.8 + val * 2.4) * scaleFactor);
+      oCtx.beginPath();
+      const segs = 40;
+      const rPts: Array<[number, number]> = [];
+      for (let sIdx = 0; sIdx < segs; sIdx++) {
+        const ang = (sIdx / segs) * Math.PI * 2 + r * 0.18 + timeSec * 0.55;
+        const wob = 1 + avgProfile[sIdx % avgProfile.length] * 0.16 * Math.sin(ang * 4);
+        rPts.push([Math.cos(ang) * rx * wob, Math.sin(ang) * ry * wob]);
+      }
+      drawCatmullRomCurve(oCtx, rPts, true, 0.5);
+      oCtx.stroke();
+
+      // Glowing radial warp particles
+      const dotR = Math.max(1.4, (1.5 + inv * 3.8) * scaleFactor);
+      oCtx.fillStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.45), Math.min(0.95, 0.2 + inv * 0.78));
+      oCtx.beginPath();
+      for (let p = 0; p < 10; p++) {
+        const ang = (p / 10) * Math.PI * 2 + r * 0.62 - timeSec * 0.4;
+        const px = Math.cos(ang) * rx * 1.12;
+        const py = Math.sin(ang) * ry * 1.12;
+        oCtx.moveTo(px + dotR, py);
+        oCtx.arc(px, py, dotR, 0, Math.PI * 2);
+      }
+      oCtx.fill();
+    }
+  } else if (style === '3d_prism_gyro') {
+    // 31. TRUE 3D Nested Chromatic Prism Gyroscope Rings
+    const rings = 4;
+    const segs = 72;
+    const profile = buildModeProfile(segs, {
+      bandStart: 0.0,
+      bandSpan: 0.88,
+      gamma: 0.94,
+      smoothPasses: 5,
+      edgeFloor: 0.14,
+    });
+    const avgE = profile.reduce((acc, v) => acc + v, 0) / Math.max(1, segs);
+    const fov = Math.min(w, h) * 0.54;
+    oCtx.lineCap = 'round';
+    oCtx.lineJoin = 'round';
+    for (let ri = 0; ri < rings; ri++) {
+      const rf = ri / Math.max(1, rings - 1);
+      const radius = (0.46 + ri * 0.16) * (0.9 + avgE * 0.22);
+      const ax = timeSec * (ri % 2 === 0 ? 0.9 : -0.75) + ri * 0.68;
+      const ay = timeSec * (ri < 2 ? 0.65 : -1.05) + ri * 1.05;
+      const cx = Math.cos(ax), sx = Math.sin(ax);
+      const cy = Math.cos(ay), sy = Math.sin(ay);
+      const ringPts: Array<[number, number]> = [];
+      for (let i = 0; i < segs; i++) {
+        const ang = (i / segs) * Math.PI * 2;
+        const rMod = radius * (1 + profile[i] * 0.22);
+        const x0 = Math.cos(ang) * rMod * wfScaleX;
+        const y0 = Math.sin(ang) * rMod * wfScaleY;
+        const y1 = y0 * cx;
+        const z1 = y0 * sx;
+        const x2 = x0 * cy + z1 * sy;
+        const z2 = -x0 * sy + z1 * cy + 2.35;
+        const sc = fov / Math.max(0.7, z2);
+        ringPts.push([x2 * sc, y1 * sc]);
+      }
+      const col = sampleColor3(c1, cMid, c2, rf);
+      // Chromatic prism shift left/right scaled by audio energy
+      const disp = (2.2 + avgE * 5.0) * scaleFactor;
+      oCtx.strokeStyle = rgbStr(c1, 0.36);
+      oCtx.lineWidth = Math.max(1.8, (4.2 - ri * 0.45) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ringPts.map(([px, py]) => [px - disp, py]), true, 0.5);
+      oCtx.stroke();
+      oCtx.strokeStyle = rgbStr(c2, 0.36);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ringPts.map(([px, py]) => [px + disp, py]), true, 0.5);
+      oCtx.stroke();
+      oCtx.strokeStyle = rgbStr(col, 0.92);
+      oCtx.lineWidth = Math.max(2.0, (4.4 - ri * 0.45) * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ringPts, true, 0.5);
+      oCtx.stroke();
+      oCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      oCtx.lineWidth = Math.max(1.0, 1.5 * scaleFactor);
+      oCtx.beginPath();
+      drawCatmullRomCurve(oCtx, ringPts, true, 0.5);
+      oCtx.stroke();
+    }
+  } else if (style === '3d_spectrum_city') {
+    // 32. TRUE 3D Multi-Row Isometric Glass Spectrum City
+    const rows = 4;
+    const cols = 22;
+    const profile = buildModeProfile(cols, {
+      bandStart: 0.0,
+      bandSpan: 0.9,
+      gamma: 0.92,
+      smoothPasses: 2,
+      edgeFloor: 0.06,
+    });
+    const maxHh = wfH * 0.22;
+    for (let r = rows - 1; r >= 0; r--) {
+      const rf = r / Math.max(1, rows - 1); // 1 = far, 0 = front
+      const rowScale = 1.0 - rf * 0.26;
+      const rowY = -rf * maxHh * 0.44 + maxHh * 0.36;
+      const rowW = spanW * rowScale;
+      const cellW = rowW / cols;
+      const barW = Math.max(3, cellW * 0.62);
+      const startX = -rowW / 2;
+      const dX = Math.max(2, barW * 0.28);
+      const dY = Math.max(2, barW * 0.22);
+      const alphaRow = 1.0 - rf * 0.48;
+      for (let c = 0; c < cols; c++) {
+        const u = c / Math.max(1, cols - 1);
+        const shiftIdx = Math.min(cols - 1, Math.max(0, c - (r % 2)));
+        const val = Math.max(0.06, profile[shiftIdx] * (0.98 - rf * 0.2));
+        const bh = Math.max(4 * scaleFactor, val * maxHh * rowScale);
+        const bx = startX + c * cellW + (cellW - barW) * 0.5;
+        const bt = rowY - bh;
+        const col = sampleColor3(c1, cMid, c2, u);
+        // Right extruded 3D side
+        oCtx.fillStyle = rgbStr(lerpColor(col, [0, 0, 0], 0.52), alphaRow);
+        oCtx.beginPath();
+        oCtx.moveTo(bx + barW, bt);
+        oCtx.lineTo(bx + barW + dX, bt - dY);
+        oCtx.lineTo(bx + barW + dX, rowY - dY);
+        oCtx.lineTo(bx + barW, rowY);
+        oCtx.closePath();
+        oCtx.fill();
+        // Top lit cap
+        oCtx.fillStyle = rgbStr(lerpColor(col, [255, 255, 255], 0.42), alphaRow);
+        oCtx.beginPath();
+        oCtx.moveTo(bx, bt);
+        oCtx.lineTo(bx + dX, bt - dY);
+        oCtx.lineTo(bx + barW + dX, bt - dY);
+        oCtx.lineTo(bx + barW, bt);
+        oCtx.closePath();
+        oCtx.fill();
+        // Front glowing glass face
+        const fGrad = oCtx.createLinearGradient(bx, bt, bx, rowY);
+        fGrad.addColorStop(0, rgbStr(lerpColor(col, [255, 255, 255], 0.22), alphaRow * 0.96));
+        fGrad.addColorStop(1, rgbStr(col, alphaRow * 0.42));
+        oCtx.fillStyle = fGrad;
+        oCtx.fillRect(bx, bt, barW, bh);
+      }
+    }
   }
   };
 

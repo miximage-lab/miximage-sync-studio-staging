@@ -10,6 +10,7 @@ import type {
   WaveformStyle,
 } from './presets';
 import { encodeWav } from './dsp';
+import { generate3dOverlayPython } from './colab3dOverlay';
 
 export type RenderEngineMode = 'auto' | 'colab' | 'local';
 
@@ -24,6 +25,8 @@ export interface ColabHealthStatus {
   gpu: string;
   encoder: string;
   cuda: boolean;
+  driveMounted?: boolean;
+  driveRenderDir?: string;
   error?: string;
 }
 
@@ -55,6 +58,14 @@ export interface ColabRenderJobPayload {
   showWaveform: boolean;
   waveformLayout: WaveformLayoutConfig;
   durationSec: number;
+  saveToDrive?: boolean;
+  outputFileName?: string;
+  overlayBlendMode?: 'screen' | 'lighter';
+  overlayOpacity?: number;
+  overlayScale?: number;
+  overlaySpeed?: number;
+  overlayLoopMode?: VideoLoopMode;
+  overlayFitMode?: 'cover' | 'center';
 }
 
 export class ColabUnavailableError extends Error {
@@ -150,6 +161,8 @@ export async function checkColabHealth(
       gpu?: string;
       encoder?: string;
       cuda?: boolean;
+      driveMounted?: boolean;
+      driveRenderDir?: string;
     };
     if (!data?.ok) {
       return {
@@ -165,6 +178,8 @@ export async function checkColabHealth(
       gpu: data.gpu || 'Google Colab GPU',
       encoder: data.encoder || 'h264',
       cuda: Boolean(data.cuda),
+      driveMounted: Boolean(data.driveMounted),
+      driveRenderDir: data.driveRenderDir,
     };
   } catch (err) {
     const msg =
@@ -248,18 +263,27 @@ export async function renderVideoOnColab(options: {
   payload: ColabRenderJobPayload;
   imageEl: HTMLImageElement | null;
   videoSrc: string | null;
+  overlayVideoSrc?: string | null;
   audioSamples: Float32Array;
   audioBuffer: AudioBuffer | null;
   audioSampleRate: number;
   startTimeSec: number;
   onProgress: (info: ColabRenderProgress) => void;
   signal?: AbortSignal;
-}): Promise<{ blob: Blob; gpu: string; encoder: string }> {
+}): Promise<{
+  blob: Blob | null;
+  gpu: string;
+  encoder: string;
+  driveSaved?: boolean;
+  drivePath?: string;
+  directDownloadUrl?: string;
+}> {
   const {
     colabUrl,
     payload,
     imageEl,
     videoSrc,
+    overlayVideoSrc = null,
     audioSamples,
     audioBuffer,
     audioSampleRate,
@@ -317,6 +341,14 @@ export async function renderVideoOnColab(options: {
   const form = new FormData();
   form.append('media', mediaBlob, mediaFilename);
   form.append('audio', audioBlob, 'audio.wav');
+  if (overlayVideoSrc && payload.overlayBlendMode) {
+    const ovRes = await fetch(overlayVideoSrc, { signal });
+    if (ovRes.ok) {
+      const ovBlob = await ovRes.blob();
+      const ovName = ovBlob.type.includes('webm') ? 'overlay.webm' : 'overlay.mp4';
+      form.append('overlay', ovBlob, ovName);
+    }
+  }
   form.append('config', JSON.stringify(payload));
 
   // 2. Start async render job on Colab
@@ -359,6 +391,8 @@ export async function renderVideoOnColab(options: {
   // 3. Poll status until done (resilient to transient tunnel blips; falls back on Colab disconnect)
   let consecutiveNetworkFailures = 0;
   let finishedFileSize = 0;
+  let driveSaved = false;
+  let drivePath = '';
   try {
     while (true) {
       if (signal?.aborted) throw new Error('RENDER_ABORTED');
@@ -407,6 +441,8 @@ export async function renderVideoOnColab(options: {
         renderFps?: number;
         etaSec?: number;
         fileSize?: number;
+        driveSaved?: boolean;
+        drivePath?: string;
         message?: string;
         error?: string;
         gpu?: string;
@@ -437,15 +473,39 @@ export async function renderVideoOnColab(options: {
 
       if (st.status === 'done') {
         finishedFileSize = Number(st.fileSize || 0);
+        driveSaved = Boolean(st.driveSaved);
+        drivePath = st.drivePath || '';
         break;
       }
 
       await waitMs(750, signal);
     }
 
-    // 4. Download rendered MP4 via 2MB streaming chunks with auto-retry + direct-link escape hatch
+    // 4. Direct Google Drive save fast path (skips 100+ MB tunnel transfer to eliminate stalls!)
     const totalFramesEst = Math.max(1, Math.round(payload.durationSec * payload.fps));
     const directDownloadUrl = `${baseUrl}/render/result/${encodeURIComponent(jobId)}`;
+    if (driveSaved && payload.saveToDrive) {
+      onProgress({
+        pct: 100,
+        frame: totalFramesEst,
+        totalFrames: totalFramesEst,
+        renderFps: 0,
+        etaSec: 0,
+        message: `บันทึกไฟล์ตรงลง Google Drive เรียบร้อยแล้ว! (${drivePath})`,
+        gpu: health.gpu,
+        encoder: health.encoder,
+        directDownloadUrl,
+      });
+      return {
+        blob: null,
+        gpu: health.gpu,
+        encoder: health.encoder,
+        driveSaved: true,
+        drivePath,
+        directDownloadUrl,
+      };
+    }
+
     const CHUNK_SIZE = 2 * 1024 * 1024;
     let blob: Blob;
 
@@ -623,6 +683,9 @@ export async function renderVideoOnColab(options: {
       blob: new Blob([blob], { type: 'video/mp4' }),
       gpu: health.gpu,
       encoder: health.encoder,
+      driveSaved,
+      drivePath: drivePath || undefined,
+      directDownloadUrl,
     };
   } finally {
     signal?.removeEventListener('abort', onAbort);
@@ -948,15 +1011,19 @@ def prepare_waveform_plan(w, h, cfg):
     glow_intensity = min(1.8, max(0.2, float(layout.get("glowIntensity", 1.0))))
     smooth_bonus = int(round((smoothness - 0.35) * 6))
 
-    # Compute tight vertical ROI band with generous bloom margin (expanded for orbital_silk_ring!)
-    if style == "orbital_silk_ring":
+    # Compute tight vertical ROI band with generous bloom margin (full canvas for 3D styles!)
+    if style.startswith("3d_"):
+        roi_y0, roi_y1 = 0, h
+    elif style == "orbital_silk_ring":
         base_ry = min(w, h) * 0.24 * scale_y
         max_disp = min(w, h) * 0.085 * ((scale_x + scale_y) * 0.5)
         pad_y = int(math.ceil(base_ry + max_disp + 64 * sf))
+        roi_y0 = max(0, ((ay - pad_y) // 2) * 2)
+        roi_y1 = min(h, ((ay + pad_y + 1) // 2) * 2)
     else:
         pad_y = int(math.ceil(max_hh * 1.65 + 64 * sf))
-    roi_y0 = max(0, ((ay - pad_y) // 2) * 2)
-    roi_y1 = min(h, ((ay + pad_y + 1) // 2) * 2)
+        roi_y0 = max(0, ((ay - pad_y) // 2) * 2)
+        roi_y1 = min(h, ((ay + pad_y + 1) // 2) * 2)
     if roi_y1 - roi_y0 < 16:
         roi_y0, roi_y1 = 0, h
     local_ay = ay - roi_y0
@@ -1168,6 +1235,177 @@ def _draw_waveform_pass(roi, spec_col, plan, time_sec):
             for pt in (up_pts[i], dn_pts[i]):
                 cv2.circle(roi, (pt[0], pt[1]), r, lerp_bgr(col, (255, 255, 255), 0.35), -1, cv2.LINE_AA)
                 cv2.circle(roi, (pt[0], pt[1]), max(1, int(r * 0.38)), (255, 255, 255), -1, cv2.LINE_AA)
+    elif style == "3d_horizon_wave":
+        cols, rows = 30, 16
+        prof = build_profile_fast(spec_col, cols, plan["is_time_mode"], smooth_passes=max(1, min(8, 3 + sb)))
+        avg_e = float(np.mean(prof))
+        wf_sx, wf_sy = plan["scale_x"], plan["scale_y"]
+        fov = min(plan["w"], plan["h"]) * 0.56 * ((wf_sx + wf_sy) * 0.5)
+        scroll = (time_sec * (1.15 if plan["anim_mode"] == "recorder" else 0.72)) % 1.0
+        u_arr = np.linspace(0.0, 1.0, cols, dtype=np.float32)
+        grid = []
+        for r in range(rows):
+            z = 1.05 + (r + (1.0 - scroll)) * 0.28
+            fade = max(0.08, min(1.0, 1.0 - (z - 1.05) / 4.8))
+            sc = fov / z
+            row_pts = []
+            for c_idx in range(cols):
+                u = float(u_arr[c_idx])
+                x3 = (u - 0.5) * 4.4 * wf_sx
+                ripple = math.sin(u * math.pi * 4.0 - r * 0.55 + time_sec * 2.8) * 0.14
+                spec_h = float(prof[c_idx]) * (0.55 + 0.65 * fade) * 1.12 * wf_sy
+                y3 = 0.52 - spec_h - ripple * (0.35 + avg_e * 0.65)
+                row_pts.append([int(round(plan["ax"] + x3 * sc)), int(round(ay + y3 * sc))])
+            grid.append((fade, row_pts))
+        for r in range(rows - 1, -1, -1):
+            fade, row_pts = grid[r]
+            col_r = lerp_bgr((0, 0, 0), sample_color3_bgr(c2, c_mid, c1, fade), min(0.96, 0.22 + fade * 0.82))
+            cv2.polylines(roi, [np.array(row_pts, dtype=np.int32)], False, col_r, max(1, int(round((1.1 + fade * 2.6) * sf))), cv2.LINE_AA)
+            if r < rows - 1:
+                _, next_pts = grid[r + 1]
+                for c_idx in range(0, cols, 2):
+                    cv2.line(roi, tuple(row_pts[c_idx]), tuple(next_pts[c_idx]), col_r, max(1, int(round((0.8 + fade * 1.4) * sf))), cv2.LINE_AA)
+        hy = int(round(ay - min(plan["w"], plan["h"]) * 0.04 * wf_sy))
+        cv2.line(roi, (int(plan["x_start"]), hy), (int(plan["x_end"]), hy), lerp_bgr((0, 0, 0), c1, min(0.95, 0.55 + avg_e * 0.35)), max(1, int(round(2.0 * sf))), cv2.LINE_AA)
+    elif style == "3d_chrome_torus":
+        segs = 132
+        prof = build_profile_fast(spec_col, segs, plan["is_time_mode"], smooth_passes=max(2, min(10, 5 + sb)))
+        avg_e = float(np.mean(prof))
+        wf_sx, wf_sy = plan["scale_x"], plan["scale_y"]
+        fov = min(plan["w"], plan["h"]) * 0.52
+        ay_r = time_sec * 0.85
+        ax_r = 0.42 * math.sin(time_sec * 0.6)
+        cy, sy = math.cos(ay_r), math.sin(ay_r)
+        cx, sx = math.cos(ax_r), math.sin(ax_r)
+        nodes = []
+        for i in range(segs):
+            u = i / float(segs)
+            t_a = u * math.pi * 2.0
+            val = float(prof[i])
+            rad = (0.58 + 0.22 * math.cos(2.0 * t_a + time_sec * 1.4)) * (0.82 + val * 0.42 + avg_e * 0.16)
+            x0 = rad * math.cos(3.0 * t_a) * wf_sx
+            y0 = rad * math.sin(3.0 * t_a) * wf_sy
+            z0 = 0.34 * math.sin(2.0 * t_a - time_sec * 1.1)
+            xr = x0 * cy + z0 * sy
+            zr = -x0 * sy + z0 * cy
+            yr = y0 * cx - zr * sx
+            z2 = y0 * sx + zr * cx + 2.35
+            sc = fov / max(0.6, z2)
+            nodes.append((int(round(plan["ax"] + xr * sc)), int(round(ay + yr * sc)), z2, u, val))
+        for i in sorted(range(segs), key=lambda k: -nodes[k][2]):
+            a = nodes[i]
+            b = nodes[(i + 1) % segs]
+            dt = max(0.08, min(1.0, (3.2 - a[2]) / 1.75))
+            col_s = lerp_bgr((0, 0, 0), sample_color3_bgr(c1, c_mid, c2, (a[3] + time_sec * 0.12) % 1.0), 0.26 + 0.72 * dt)
+            cv2.line(roi, (a[0], a[1]), (b[0], b[1]), col_s, max(2, int(round((5.2 + a[4] * 9.5) * dt * sf))), cv2.LINE_AA)
+            cv2.line(roi, (a[0], a[1]), (b[0], b[1]), lerp_bgr((0, 0, 0), (255, 255, 255), 0.2 + 0.65 * dt), max(1, int(round((1.6 + a[4] * 2.2) * dt * sf))), cv2.LINE_AA)
+    elif style == "3d_aurora_ribbons":
+        n_lay = 5
+        rp = 76
+        prof = build_profile_fast(spec_col, rp, plan["is_time_mode"], smooth_passes=max(2, min(10, 6 + sb)))
+        max_h3 = plan["wf_h"] * 0.19
+        for li in range(n_lay - 1, -1, -1):
+            lf = li / float(max(1, n_lay - 1))
+            dsc = 1.0 - lf * 0.26
+            y_off = (lf - 0.5) * max_h3 * 0.72
+            rpts = []
+            for i in range(rp):
+                u = i / float(max(1, rp - 1))
+                px = plan["ax"] + (u - 0.5) * plan["span_w"] * dsc
+                p_idx = int(round((u + lf * 0.08) * (rp - 1))) % rp
+                wv = math.sin(u * math.pi * 2.8 + time_sec * 1.9 + li * 0.85) * 0.22 + math.cos(u * math.pi * 5.0 - time_sec * 1.2 + li * 1.3) * 0.11
+                py = ay + y_off - (float(prof[p_idx]) * max_h3 * (0.95 - lf * 0.18) + wv * max_h3 * 0.65)
+                rpts.append([int(round(px)), int(round(py))])
+            pts_arr = np.array(rpts, dtype=np.int32)
+            col_l = sample_color3_bgr(c1, c_mid, c2, lf)
+            cv2.polylines(roi, [pts_arr], False, lerp_bgr((0, 0, 0), col_l, 0.28 + (1.0 - lf) * 0.36), max(4, int(round((14.0 - lf * 2.1) * sf))), cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr], False, lerp_bgr((0, 0, 0), col_l, 0.65 + (1.0 - lf) * 0.30), max(2, int(round((4.2 - lf * 0.55) * sf))), cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr], False, lerp_bgr((0, 0, 0), (255, 255, 255), 0.72 - lf * 0.12), max(1, int(round(1.5 * sf))), cv2.LINE_AA)
+    elif style == "3d_particle_tunnel":
+        n_rings = 9
+        prof = build_profile_fast(spec_col, 24, plan["is_time_mode"], smooth_passes=max(1, min(8, 3 + sb)))
+        avg_e = float(np.mean(prof))
+        base_r = min(plan["w"], plan["h"]) * 0.34
+        travel = (time_sec * (0.48 + avg_e * 0.38)) % 1.0
+        for r in range(n_rings - 1, -1, -1):
+            depth = (r + (1.0 - travel)) / float(n_rings)
+            inv = 1.0 - depth
+            sc = 0.22 + (inv ** 1.55) * 1.18
+            val = float(prof[(r * 3) % len(prof)])
+            rx = base_r * sc * plan["scale_x"] * (0.9 + val * 0.34)
+            ry = base_r * sc * plan["scale_y"] * (0.9 + val * 0.34)
+            col_r = lerp_bgr((0, 0, 0), sample_color3_bgr(c2, c_mid, c1, inv), min(0.95, 0.14 + inv * 0.82))
+            segs = 40
+            rpts = []
+            for s_i in range(segs):
+                ang = (s_i / float(segs)) * math.pi * 2.0 + r * 0.18 + time_sec * 0.55
+                wob = 1.0 + float(prof[s_i % len(prof)]) * 0.16 * math.sin(ang * 4.0)
+                rpts.append([int(round(plan["ax"] + math.cos(ang) * rx * wob)), int(round(ay + math.sin(ang) * ry * wob))])
+            cv2.polylines(roi, [np.array(rpts, dtype=np.int32)], True, col_r, max(1, int(round((1.4 + inv * 3.8 + val * 2.4) * sf))), cv2.LINE_AA)
+            dot_r = max(1, int(round((1.5 + inv * 3.8) * sf)))
+            dot_c = lerp_bgr(sample_color3_bgr(c2, c_mid, c1, inv), (255, 255, 255), 0.45)
+            for p_i in range(10):
+                ang = (p_i / 10.0) * math.pi * 2.0 + r * 0.62 - time_sec * 0.4
+                cv2.circle(roi, (int(round(plan["ax"] + math.cos(ang) * rx * 1.12)), int(round(ay + math.sin(ang) * ry * 1.12))), dot_r, dot_c, -1, cv2.LINE_AA)
+    elif style == "3d_prism_gyro":
+        n_rings = 4
+        segs = 72
+        prof = build_profile_fast(spec_col, segs, plan["is_time_mode"], smooth_passes=max(2, min(10, 5 + sb)))
+        avg_e = float(np.mean(prof))
+        fov = min(plan["w"], plan["h"]) * 0.54
+        disp = int(round((2.2 + avg_e * 5.0) * sf))
+        for ri in range(n_rings):
+            rf = ri / float(max(1, n_rings - 1))
+            rad = (0.46 + ri * 0.16) * (0.9 + avg_e * 0.22)
+            ax_r = time_sec * (0.9 if ri % 2 == 0 else -0.75) + ri * 0.68
+            ay_r = time_sec * (0.65 if ri < 2 else -1.05) + ri * 1.05
+            cx, sx = math.cos(ax_r), math.sin(ax_r)
+            cy, sy = math.cos(ay_r), math.sin(ay_r)
+            rpts = []
+            for i in range(segs):
+                ang = (i / float(segs)) * math.pi * 2.0
+                rm = rad * (1.0 + float(prof[i]) * 0.22)
+                x0 = math.cos(ang) * rm * plan["scale_x"]
+                y0 = math.sin(ang) * rm * plan["scale_y"]
+                y1, z1 = y0 * cx, y0 * sx
+                x2 = x0 * cy + z1 * sy
+                z2 = -x0 * sy + z1 * cy + 2.35
+                sc = fov / max(0.7, z2)
+                rpts.append([int(round(plan["ax"] + x2 * sc)), int(round(ay + y1 * sc))])
+            pts_arr = np.array(rpts, dtype=np.int32)
+            thk = max(2, int(round((4.2 - ri * 0.45) * sf)))
+            cv2.polylines(roi, [pts_arr + np.array([-disp, 0], dtype=np.int32)], True, lerp_bgr((0, 0, 0), c1, 0.36), thk, cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr + np.array([disp, 0], dtype=np.int32)], True, lerp_bgr((0, 0, 0), c2, 0.36), thk, cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr], True, sample_color3_bgr(c1, c_mid, c2, rf), thk, cv2.LINE_AA)
+            cv2.polylines(roi, [pts_arr], True, (255, 255, 255), max(1, int(round(1.5 * sf))), cv2.LINE_AA)
+    elif style == "3d_spectrum_city":
+        rows, cols = 4, 22
+        prof = build_profile_fast(spec_col, cols, plan["is_time_mode"], smooth_passes=max(1, min(8, 2 + sb)))
+        max_h3 = plan["wf_h"] * 0.22
+        for r in range(rows - 1, -1, -1):
+            rf = r / float(max(1, rows - 1))
+            rsc = 1.0 - rf * 0.26
+            ry = ay - rf * max_h3 * 0.44 + max_h3 * 0.36
+            rw = plan["span_w"] * rsc
+            cw = rw / float(cols)
+            bw = max(3, int(round(cw * 0.62)))
+            sx0 = plan["ax"] - rw * 0.5
+            dx = max(2, int(round(bw * 0.28)))
+            dy = max(2, int(round(bw * 0.22)))
+            a_row = 1.0 - rf * 0.48
+            for c_i in range(cols):
+                u = c_i / float(max(1, cols - 1))
+                val = max(0.06, float(prof[max(0, c_i - (r % 2))]) * (0.98 - rf * 0.2))
+                bh = max(int(round(4 * sf)), int(round(val * max_h3 * rsc)))
+                bx = int(round(sx0 + c_i * cw + (cw - bw) * 0.5))
+                bt = int(round(ry - bh))
+                by = int(round(ry))
+                col_c = sample_color3_bgr(c1, c_mid, c2, u)
+                cv2.rectangle(roi, (bx, bt), (bx + bw, by), lerp_bgr((0, 0, 0), col_c, a_row * 0.85), -1, cv2.LINE_AA)
+                s_pts = np.array([[bx + bw, bt], [bx + bw + dx, bt - dy], [bx + bw + dx, by - dy], [bx + bw, by]], dtype=np.int32)
+                t_pts = np.array([[bx, bt], [bx + dx, bt - dy], [bx + bw + dx, bt - dy], [bx + bw, bt]], dtype=np.int32)
+                cv2.fillPoly(roi, [s_pts], lerp_bgr((0, 0, 0), col_c, a_row * 0.42), cv2.LINE_AA)
+                cv2.fillPoly(roi, [t_pts], lerp_bgr((0, 0, 0), lerp_bgr(col_c, (255, 255, 255), 0.42), a_row), cv2.LINE_AA)
     elif style in ("liquid_glass_wave", "cinematic_horizon"):
         sp = max(2, min(10, 7 + sb))
         prof = build_profile_fast(spec_col, pts, plan["is_time_mode"], smooth_passes=sp)
@@ -1246,7 +1484,37 @@ def draw_waveform_roi(spec_col, plan, time_sec, trail_specs=None):
     return roi
 
 
-def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, plan, progress):
+DRIVE_RENDER_DIR = "/content/drive/MyDrive/MixImage_3D_Renders"
+DRIVE_OVERLAY_DIR = "/content/drive/MyDrive/MixImage_3D_Overlays"
+
+
+def _is_drive_mounted():
+    return os.path.isdir("/content/drive/MyDrive")
+
+
+def _fit_overlay_to_canvas(frm, w, h, ov_fit="cover", ov_scale=1.0):
+    sh, sw = frm.shape[:2]
+    if sw <= 0 or sh <= 0:
+        return np.zeros((h, w, 3), dtype=np.uint8)
+    base_s = (max(w / sw, h / sh) if ov_fit == "cover" else min(w / sw, h / sh)) * max(0.5, min(2.0, float(ov_scale)))
+    nw = max(2, int(round(sw * base_s)))
+    nh = max(2, int(round(sh * base_s)))
+    resized = cv2.resize(frm, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    out = np.zeros((h, w, 3), dtype=np.uint8)
+    dx = (w - nw) // 2
+    dy = (h - nh) // 2
+    sx0 = max(0, -dx)
+    sy0 = max(0, -dy)
+    tx0 = max(0, dx)
+    ty0 = max(0, dy)
+    cw = min(nw - sx0, w - tx0)
+    ch = min(nh - sy0, h - ty0)
+    if cw > 0 and ch > 0:
+        out[ty0:ty0 + ch, tx0:tx0 + cw] = resized[sy0:sy0 + ch, sx0:sx0 + cw]
+    return out
+
+
+def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, plan, progress, ov_frame=None, ov_mode="screen", ov_opacity=0.0):
     h, w = src_frame.shape[:2]
     raw_punch = min(1.0, max(0.0, float(bass_val) * 0.58 + float(onset_flux) * 0.42))
     smooth_p = raw_punch * raw_punch * (3.0 - 2.0 * raw_punch)
@@ -1263,6 +1531,14 @@ def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, pl
                 frame = cv2.addWeighted(frame, 1.0 + bloom_a, frame, 0.0, 0)
     else:
         frame = src_frame.copy()
+
+    if ov_frame is not None and ov_opacity > 0.005:
+        if ov_mode == "lighter":
+            frame = cv2.add(frame, np.clip(ov_frame.astype(np.float32) * ov_opacity, 0, 255).astype(np.uint8))
+        else:
+            bg_f = frame.astype(np.float32) / 255.0
+            fg_f = (ov_frame.astype(np.float32) / 255.0) * float(ov_opacity)
+            frame = np.clip((1.0 - (1.0 - bg_f) * (1.0 - fg_f)) * 255.0, 0, 255).astype(np.uint8)
 
     if not plan["show"] or roi is None:
         return frame
@@ -1306,10 +1582,11 @@ def composite_frame_cpu(src_frame, roi, bass_val, onset_flux, bass_intensity, pl
     return frame
 
 
-def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
+def run_render_job(job_id, work_dir, media_path, audio_path, cfg, overlay_path=None):
     out_mp4 = os.path.join(work_dir, "output.mp4")
     proc = None
     cap = None
+    ov_cap = None
     writer_q = None
     writer_err = [None]
     try:
@@ -1353,6 +1630,34 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
             if raw_img is None:
                 raise RuntimeError("อ่านไฟล์รูปภาพบน Colab ไม่สำเร็จ")
             base_img = fit_frame_to_canvas(raw_img, w, h, fit_mode)
+
+        overlay_frames = []
+        ov_mode = str(cfg.get("overlayBlendMode", "screen"))
+        ov_opacity = min(1.0, max(0.0, float(cfg.get("overlayOpacity", 0.0))))
+        ov_scale = float(cfg.get("overlayScale", 1.0))
+        ov_speed = float(cfg.get("overlaySpeed", 1.0))
+        ov_loop_mode = str(cfg.get("overlayLoopMode", "repeat"))
+        ov_fit_mode = str(cfg.get("overlayFitMode", "cover"))
+        if overlay_path and os.path.exists(overlay_path) and ov_opacity > 0.005:
+            ov_cap = cv2.VideoCapture(overlay_path)
+            while True:
+                ok_ov, ov_frm = ov_cap.read()
+                if not ok_ov:
+                    break
+                overlay_frames.append(_fit_overlay_to_canvas(ov_frm, w, h, ov_fit_mode, ov_scale))
+                if len(overlay_frames) >= 900:
+                    break
+            ov_cap.release()
+            ov_cap = None
+        n_ov = len(overlay_frames)
+
+        def get_ov_idx(f_idx):
+            scaled_idx = f_idx * max(0.25, min(4.0, ov_speed))
+            if ov_loop_mode == "pingpong" and n_ov > 1:
+                cycle = (n_ov - 1) * 2
+                pos = scaled_idx % cycle
+                return int(round(pos if pos <= (n_ov - 1) else cycle - pos))
+            return int(scaled_idx) % n_ov
 
         with JOBS_LOCK:
             if JOBS[job_id]["cancel_event"].is_set():
@@ -1546,6 +1851,15 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                         else:
                             out_t = src_t.clone()
 
+                        # Optional 3D Overlay Loop blending (Screen / Add) right under live audio waveform
+                        if n_ov > 0 and ov_opacity > 0.005:
+                            ov_np = np.stack([overlay_frames[get_ov_idx(fi)] for fi in frame_ids], axis=0)
+                            ov_t = torch.from_numpy(ov_np).to(device=device, dtype=torch.float16, non_blocking=True).permute(0, 3, 1, 2)
+                            if ov_mode == "lighter":
+                                out_t = out_t + ov_t * ov_opacity
+                            else:
+                                out_t = 255.0 - ((255.0 - torch.clamp(out_t, 0.0, 255.0)) * (255.0 - ov_t * ov_opacity)) / 255.0
+
                         if show_wf and roi_stack is not None:
                             roi_t = torch.from_numpy(roi_stack).to(device=device, dtype=torch.float16, non_blocking=True).permute(0, 3, 1, 2)
                             if anim_mode == "timeline":
@@ -1614,6 +1928,7 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                     def _cpu_one(k):
                         fi = frame_ids[k]
                         src_f = loop_frames[get_loop_idx(fi)] if n_loop > 0 else base_img
+                        ov_f = overlay_frames[get_ov_idx(fi)] if n_ov > 0 else None
                         return composite_frame_cpu(
                             src_f,
                             roi_stack[k] if roi_stack is not None else None,
@@ -1622,6 +1937,9 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
                             bass_intensity,
                             plan,
                             fi / max(1, total_frames - 1),
+                            ov_frame=ov_f,
+                            ov_mode=ov_mode,
+                            ov_opacity=ov_opacity,
                         )
                     out_u8 = np.stack(list(pool.map(_cpu_one, range(cur_b))), axis=0)
 
@@ -1655,13 +1973,34 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
             raise RuntimeError(f"FFmpeg จบการทำงานผิดพลาด (code={rc})")
 
         file_size = os.path.getsize(out_mp4)
+        drive_saved = False
+        drive_path = ""
+        if cfg.get("saveToDrive") and _is_drive_mounted():
+            try:
+                os.makedirs(DRIVE_RENDER_DIR, exist_ok=True)
+                raw_name = os.path.basename(str(cfg.get("outputFileName") or f"miximage_{job_id}.mp4"))
+                if not raw_name.lower().endswith(".mp4"):
+                    raw_name += ".mp4"
+                safe_name = "".join(ch for ch in raw_name if ch.isalnum() or ch in ("_", "-", ".")).strip(".") or f"miximage_{job_id}.mp4"
+                drive_path = os.path.join(DRIVE_RENDER_DIR, safe_name)
+                shutil.copy2(out_mp4, drive_path)
+                drive_saved = True
+            except Exception as dexc:
+                print("Drive save warning:", dexc)
+
         with JOBS_LOCK:
             JOBS[job_id]["status"] = "done"
             JOBS[job_id]["progress"] = 100
             JOBS[job_id]["output_path"] = out_mp4
             JOBS[job_id]["fileSize"] = file_size
+            JOBS[job_id]["driveSaved"] = drive_saved
+            JOBS[job_id]["drivePath"] = drive_path
             JOBS[job_id]["finishedAt"] = time.time()
-            JOBS[job_id]["message"] = f"เรนเดอร์เสร็จแล้วบน {GPU_NAME}!"
+            JOBS[job_id]["message"] = (
+                f"เรนเดอร์เสร็จและเซฟตรงลง Google Drive แล้ว ({drive_path})"
+                if drive_saved
+                else f"เรนเดอร์เสร็จแล้วบน {GPU_NAME}!"
+            )
     except Exception as exc:
         if writer_q is not None:
             try:
@@ -1672,6 +2011,8 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
             proc.kill()
         if cap:
             cap.release()
+        if ov_cap:
+            ov_cap.release()
         with JOBS_LOCK:
             if job_id in JOBS and JOBS[job_id]["status"] != "cancelled":
                 JOBS[job_id]["status"] = "error"
@@ -1688,7 +2029,15 @@ def run_render_job(job_id, work_dir, media_path, audio_path, cfg):
 def health():
     with JOBS_LOCK:
         active = sum(1 for j in JOBS.values() if j["status"] in ("queued", "analyzing", "rendering"))
-    return {"ok": True, "gpu": GPU_NAME, "encoder": VIDEO_ENCODER, "cuda": HAS_CUDA, "activeJobs": active}
+    return {
+        "ok": True,
+        "gpu": GPU_NAME,
+        "encoder": VIDEO_ENCODER,
+        "cuda": HAS_CUDA,
+        "driveMounted": _is_drive_mounted(),
+        "driveRenderDir": DRIVE_RENDER_DIR,
+        "activeJobs": active,
+    }
 
 
 @app.post("/render/start")
@@ -1696,6 +2045,7 @@ async def start_render(
     media: UploadFile = File(...),
     audio: UploadFile = File(...),
     config: str = Form(...),
+    overlay: UploadFile = File(default=None),
 ):
     try:
         cfg = json.loads(config)
@@ -1714,6 +2064,13 @@ async def start_render(
     with open(audio_path, "wb") as f:
         shutil.copyfileobj(audio.file, f)
 
+    overlay_path = None
+    if overlay is not None and overlay.filename:
+        ov_ext = Path(overlay.filename).suffix or ".mp4"
+        overlay_path = os.path.join(work_dir, f"overlay{ov_ext}")
+        with open(overlay_path, "wb") as f:
+            shutil.copyfileobj(overlay.file, f)
+
     with JOBS_LOCK:
         JOBS[job_id] = {
             "jobId": job_id,
@@ -1724,6 +2081,8 @@ async def start_render(
             "renderFps": 0,
             "etaSec": 0,
             "fileSize": 0,
+            "driveSaved": False,
+            "drivePath": "",
             "finishedAt": 0.0,
             "message": "รับไฟล์เข้าคิว Colab GPU แล้ว...",
             "error": None,
@@ -1736,7 +2095,7 @@ async def start_render(
 
     t = threading.Thread(
         target=run_render_job,
-        args=(job_id, work_dir, media_path, audio_path, cfg),
+        args=(job_id, work_dir, media_path, audio_path, cfg, overlay_path),
         daemon=True,
     )
     t.start()
@@ -1758,6 +2117,8 @@ def get_status(job_id: str):
             "renderFps": job["renderFps"],
             "etaSec": job["etaSec"],
             "fileSize": job.get("fileSize", 0),
+            "driveSaved": job.get("driveSaved", False),
+            "drivePath": job.get("drivePath", ""),
             "message": job["message"],
             "error": job["error"],
             "gpu": job["gpu"],
@@ -1840,11 +2201,22 @@ def get_result(job_id: str, background_tasks: BackgroundTasks):
 
 export function generateColabNotebookJson(): string {
   const serverCode = generateColabServerPython();
+  const overlayCode = generate3dOverlayPython();
   const cell1Lines = [
-    '# 🚀 MixImage Studio — Google Colab GPU Render Server (L4 / T4 / A100 Auto-Detect)\n',
-    '# 1) ไปที่เมนู Runtime -> Change runtime type -> เลือก L4 GPU (แนะนำสุด: มี NVENC แปลง MP4 ไวมาก + ประหยัดโควตากว่า A100)\n',
-    '#    หรือเลือก T4 GPU / A100 GPU ก็ได้ ระบบจะตรวจจับตัวเข้ารหัสให้อัตโนมัติ\n',
-    '# 2) กดปุ่ม Play ด้านซ้ายของเซลล์นี้ รอ ~25 วินาที แล้วก๊อปปี้ลิงก์ https://....trycloudflare.com ไปวางในหน้า Export ของ MixImage Studio\n',
+    '# 🚀 MixImage Studio (Unified 1+2) — Colab 3D GPU Render Server + Google Drive Direct Save\n',
+    '# 1) ไปที่เมนู Runtime -> Change runtime type -> เลือก L4 GPU (แนะนำสุด: NVENC แปลง MP4 ไวมาก + ประหยัด CU)\n',
+    '# 2) กดปุ่ม Play ด้านซ้ายของเซลล์นี้ เพื่อเชื่อม Google Drive และเปิดเซิร์ฟเวอร์เรนเดอร์คลื่น 3D\n',
+    '# 3) (ตัวเลือกเสริม) รันเซลล์ที่ 2 ด้านล่างเพื่อเจนคลัง 3D Overlay Loop ไร้รอยต่อเก็บลง Drive!\n',
+    '\n',
+    'import os\n',
+    'try:\n',
+    '    from google.colab import drive\n',
+    '    drive.mount("/content/drive")\n',
+    '    os.makedirs("/content/drive/MyDrive/MixImage_3D_Renders", exist_ok=True)\n',
+    '    os.makedirs("/content/drive/MyDrive/MixImage_3D_Overlays", exist_ok=True)\n',
+    '    print("💾 เชื่อม Google Drive สำเร็จ! พร้อมเซฟผลลัพธ์ตรงเข้า MyDrive/MixImage_3D_Renders")\n',
+    'except Exception as e:\n',
+    '    print("⚠️ ไม่ได้เชื่อม Google Drive (ยังเรนเดอร์และส่งไฟล์กลับเบราว์เซอร์ได้ปกติ):", e)\n',
     '\n',
     '!pip -q install fastapi uvicorn python-multipart opencv-python-headless librosa scipy soundfile\n',
     '!wget -q -O /usr/local/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared\n',
@@ -1864,7 +2236,7 @@ export function generateColabNotebookJson(): string {
     ').start()\n',
     'time.sleep(2)\n',
     '\n',
-    '# Open public HTTPS Cloudflare Quick Tunnel over TCP HTTP/2 (avoids Colab UDP/QUIC stalls on large MP4 downloads)\n',
+    '# Open public HTTPS Cloudflare Quick Tunnel over TCP HTTP/2 (avoids Colab UDP/QUIC stalls)\n',
     'tunnel_proc = subprocess.Popen(\n',
     '    ["cloudflared", "tunnel", "--protocol", "http2", "--url", "http://127.0.0.1:8787", "--no-autoupdate"],\n',
     '    stdout=subprocess.PIPE,\n',
@@ -1877,12 +2249,38 @@ export function generateColabNotebookJson(): string {
     '    if m and not tunnel_url:\n',
     '        tunnel_url = m.group(0)\n',
     '        print("\\n" + "=" * 68)\n',
-    '        print("🚀 MIXIMAGE STUDIO — COLAB GPU SERVER พร้อมใช้งานแล้ว!")\n',
-    '        print(f"   GPU: {srv.GPU_NAME}  |  Encoder: {srv.VIDEO_ENCODER}")\n',
+    '        print("🚀 MIXIMAGE STUDIO (1+2) — COLAB 3D GPU SERVER พร้อมใช้งานแล้ว!")\n',
+    '        print(f"   GPU: {srv.GPU_NAME}  |  Encoder: {srv.VIDEO_ENCODER}  |  Drive: {srv._is_drive_mounted()}")\n',
     '        print("👉 ก๊อปปี้ลิงก์ด้านล่างนี้ไปวางในหน้า Export ของเว็บ MixImage Studio:")\n',
     '        print(f"   {tunnel_url}")\n',
     '        print("=" * 68 + "\\n")\n',
     '        print("(เปิดเซลล์นี้ค้างไว้ขณะเรนเดอร์ หากปิดหรือหมดโควตา เว็บจะสลับลงเครื่องให้อัตโนมัติ)")\n',
+  ];
+
+  const cell2OverlayLines = [
+    '#@title (ตัวเลือกเสริม) เซลล์ที่ 2: เจนคลัง 3D Overlay Loop ไร้รอยต่อเก็บลง MyDrive/MixImage_3D_Overlays\n',
+    'STYLE = "aurora_ribbon_3d" #@param ["aurora_ribbon_3d", "liquid_chrome_torus", "neon_horizon_mesh", "orbital_particle_galaxy", "prism_glass_rings", "velvet_bokeh_storm"]\n',
+    'PALETTE = "aurora_cyan" #@param ["aurora_cyan", "sunset_gold", "midnight_violet", "cyber_magenta", "emerald_ice"]\n',
+    'RESOLUTION = "1080x1080 (1:1)" #@param ["1080x1080 (1:1)", "1920x1080 (16:9)", "1080x1920 (9:16)"]\n',
+    'FPS = 60 #@param [30, 60] {type:"raw"}\n',
+    'LOOP_SEC = 10 #@param {type:"slider", min:6, max:20, step:2}\n',
+    'GLOW = 1.0 #@param {type:"slider", min:0.4, max:1.8, step:0.1}\n',
+    'FORMAT = "mp4_screen" #@param ["mp4_screen", "webm_alpha"]\n',
+    'BATCH_ALL_6_STYLES = False #@param {type:"boolean"}\n',
+    '\n',
+    'import os\n',
+    'out_dir = "/content/drive/MyDrive/MixImage_3D_Overlays" if os.path.isdir("/content/drive/MyDrive") else "/content/MixImage_3D_Overlays"\n',
+    'os.makedirs(out_dir, exist_ok=True)\n',
+    `overlay_code = ${JSON.stringify(overlayCode)}\n`,
+    'with open("overlay_3d_engine.py", "w", encoding="utf-8") as f:\n',
+    '    f.write(overlay_code)\n',
+    'import overlay_3d_engine as ov3d\n',
+    'w, h = ov3d.RESOLUTION_MAP[RESOLUTION]\n',
+    'ext = "webm" if FORMAT == "webm_alpha" else "mp4"\n',
+    'for st in (ov3d.STYLE_KEYS if BATCH_ALL_6_STYLES else [STYLE]):\n',
+    '    out_path = os.path.join(out_dir, f"overlay3d_{st}_{PALETTE}_{w}x{h}_{FPS}fps_{LOOP_SEC}s.{ext}")\n',
+    '    ov3d.render_overlay_clip(style=st, palette_name=PALETTE, out_path=out_path, width=w, height=h, fps=int(FPS), loop_sec=int(LOOP_SEC), glow=float(GLOW), output_format=FORMAT)\n',
+    'print("🎉 เจนคลัง 3D Overlay Loop เสร็จเรียบร้อย! เปิดแท็บ Google Drive ใน MixImage Studio แล้วกด \\"✦ ใช้เป็น 3D Overlay\\" ได้เลย")\n',
   ];
 
   const notebook = {
@@ -1905,11 +2303,11 @@ export function generateColabNotebookJson(): string {
         cell_type: 'markdown',
         metadata: {},
         source: [
-          '# MixImage Studio — Colab GPU Render Server (L4 / T4 / A100)\n',
+          '# MixImage Studio — Unified Colab 3D GPU Suite (โหมด 1 + 2 ในโน้ตบุ๊กเดียว)\n',
           '\n',
-          '1. เลือกเมนู **Runtime → Change runtime type → L4 GPU** *(แนะนำสุด: มีชิป `h264_nvenc` แปลง MP4 เร็วมากและใช้โควตาน้อยกว่า A100 หลายเท่า)* หรือเลือก **T4 / A100** (รองรับอัตโนมัติทุกตัว)\n',
-          '2. กดปุ่ม **▶ Run** เซลล์ด้านล่าง แล้วคัดลอกลิงก์ `https://....trycloudflare.com` ไปวางในหน้า **ส่งออกวิดีโอ .MP4** ของ [MixImage Studio (Staging)](https://dev.miximage.shop/)\n',
-          '3. หากปิด Colab หรือโควตาหมด หน้าเว็บจะ **สลับมาเรนเดอร์บนเครื่องให้อัตโนมัติ**\n',
+          '1. เลือกเมนู **Runtime → Change runtime type → L4 GPU** *(แนะนำสุด: มีชิป `h264_nvenc` เร็วมากและใช้โควตาน้อยกว่า A100)*\n',
+          '2. **โหมด 1 (เรนเดอร์ MV คลื่น 3D ซิงก์เพลงใหม่ 100%):** กด **▶ Run** เซลล์ที่ 1 เพื่อเชื่อม Google Drive + เปิดเซิร์ฟเวอร์ แล้ววางลิงก์ `https://....trycloudflare.com` ในหน้า **ส่งออกวิดีโอ .MP4** ของ [MixImage Studio (Staging)](https://dev.miximage.shop/) — เลือก **เซฟตรงลง `MyDrive/MixImage_3D_Renders/`** ได้เลยไม่ต้องโหลดไฟล์ใหญ่ผ่าน Tunnel!\n',
+          '3. **โหมด 2 (เจนคลัง 3D Overlay Loop เก็บใน Drive ใช้ซ้ำทุกเพลง):** กด **▶ Run** เซลล์ที่ 2 ด้านล่างได้ทันทีเพื่อสร้างลูป 60fps ไร้รอยต่อเก็บไว้ที่ `MyDrive/MixImage_3D_Overlays/`\n',
         ],
       },
       {
@@ -1918,6 +2316,13 @@ export function generateColabNotebookJson(): string {
         metadata: {},
         outputs: [],
         source: cell1Lines,
+      },
+      {
+        cell_type: 'code',
+        execution_count: null,
+        metadata: {},
+        outputs: [],
+        source: cell2OverlayLines,
       },
     ],
   };

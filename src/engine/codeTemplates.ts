@@ -91,6 +91,12 @@ ALL_WAVEFORM_STYLES = [
     "liquid_pearls",
     "cinematic_horizon",
     "orbital_silk_ring",
+    "3d_horizon_wave",
+    "3d_chrome_torus",
+    "3d_aurora_ribbons",
+    "3d_particle_tunnel",
+    "3d_prism_gyro",
+    "3d_spectrum_city",
 ]
 
 
@@ -485,6 +491,12 @@ on:
           - 'liquid_pearls'
           - 'cinematic_horizon'
           - 'orbital_silk_ring'
+          - '3d_horizon_wave'
+          - '3d_chrome_torus'
+          - '3d_aurora_ribbons'
+          - '3d_particle_tunnel'
+          - '3d_prism_gyro'
+          - '3d_spectrum_city'
       color_theme:
         description: '3. เลือกโทนสีคลื่นเสียง'
         required: true

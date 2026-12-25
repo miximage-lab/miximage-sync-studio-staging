@@ -61,6 +61,17 @@ test('generateColabServerPython includes async job endpoints and NVENC -> libx26
   assert.ok(py.includes('liquid_pearls'));
   assert.ok(py.includes('cinematic_horizon'));
   assert.ok(py.includes('orbital_silk_ring'));
+  assert.ok(py.includes('3d_horizon_wave'));
+  assert.ok(py.includes('3d_chrome_torus'));
+  assert.ok(py.includes('3d_aurora_ribbons'));
+  assert.ok(py.includes('3d_particle_tunnel'));
+  assert.ok(py.includes('3d_prism_gyro'));
+  assert.ok(py.includes('3d_spectrum_city'));
+  assert.ok(py.includes('DRIVE_RENDER_DIR'));
+  assert.ok(py.includes('MixImage_3D_Renders'));
+  assert.ok(py.includes('driveMounted'));
+  assert.ok(py.includes('saveToDrive'));
+  assert.ok(py.includes('overlayBlendMode'));
   assert.ok(py.includes('trail_amount'));
   assert.ok(py.includes('glow_intensity'));
   assert.ok(py.includes('libx264'));
@@ -78,17 +89,19 @@ test('generateColabNotebookJson produces valid nbformat 4 notebook matching disk
 
   assert.equal(nb.nbformat, 4);
   assert.equal(nb.metadata?.accelerator, 'GPU');
-  assert.ok(Array.isArray(nb.cells) && nb.cells.length >= 2);
+  assert.ok(Array.isArray(nb.cells) && nb.cells.length === 3);
 
   const combinedSource = nb.cells.map((c) => c.source.join('')).join('\n');
   assert.ok(combinedSource.includes('trycloudflare.com'));
   assert.ok(combinedSource.includes('colab_render_server.py'));
+  assert.ok(combinedSource.includes('overlay_3d_engine.py'));
+  assert.ok(combinedSource.includes('MixImage_3D_Renders'));
+  assert.ok(combinedSource.includes('MixImage_3D_Overlays'));
   assert.ok(combinedSource.includes('h264_nvenc'));
   assert.ok(COLAB_GITHUB_NOTEBOOK_URL.includes('colab/MixImage_Studio_Colab_GPU.ipynb'));
 
   const diskPath = path.resolve(process.cwd(), 'colab/MixImage_Studio_Colab_GPU.ipynb');
   assert.ok(fs.existsSync(diskPath), 'colab/MixImage_Studio_Colab_GPU.ipynb should exist on disk');
-  const diskNb = JSON.parse(fs.readFileSync(diskPath, 'utf8'));
-  assert.equal(diskNb.nbformat, 4);
-  assert.equal(diskNb.cells.length, nb.cells.length);
+  const diskRaw = fs.readFileSync(diskPath, 'utf8');
+  assert.equal(diskRaw.replace(/\r\n/g, '\n'), nbJson.replace(/\r\n/g, '\n'));
 });
